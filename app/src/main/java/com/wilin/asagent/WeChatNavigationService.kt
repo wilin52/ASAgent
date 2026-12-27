@@ -8,42 +8,111 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.graphics.Rect
 
 class WeChatNavigationService : AccessibilityService() {
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        AgentDebugLog.add(this, "无障碍服务已连接")
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_ACTIVE, false)) return
-        val root = rootInActiveWindow ?: return
+        val root = rootInActiveWindow ?: run {
+            AgentDebugLog.add(this, "无活动窗口节点；事件=${event?.eventType ?: -1}")
+            return
+        }
         val phase = prefs.getInt(KEY_PHASE, 0)
+        if (prefs.getInt("logged_phase", -1) != phase) {
+            AgentDebugLog.add(this, "导航进入阶段 $phase，窗口=${event?.packageName ?: "unknown"}，事件=${event?.eventType ?: -1}")
+            prefs.edit().putInt("logged_phase", phase).apply()
+        }
         when (phase) {
             0 -> {
-                val search = findNode(root) { node ->
-                    val label = (node.text?.toString() + " " + node.contentDescription?.toString()).lowercase()
-                    label.contains("搜索") || label.contains("search")
+                if (prefs.getString(KEY_ACTION, "ride_code") == "wechat_message") {
+                    val contacts = findNode(root) { node ->
+                        node.text?.toString()?.trim() == "通讯录" || node.contentDescription?.toString()?.trim() == "通讯录"
+                    }?.let(::clickableAncestor)
+                    if (contacts?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
+                        AgentDebugLog.add(this, "阶段0：进入微信通讯录")
+                        prefs.edit().putInt(KEY_PHASE, 10).apply()
+                    } else if (findSearchControl(root) != null && performGlobalAction(GLOBAL_ACTION_BACK)) {
+                        AgentDebugLog.add(this, "阶段0：当前停在搜索子页，返回微信主界面后重试通讯录")
+                    } else AgentDebugLog.add(this, "阶段0：未找到通讯录入口，等待微信主界面")
+                } else {
+                    val search = findSearchControl(root)
+                    if (search?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
+                        AgentDebugLog.add(this, "阶段0：点击微信全局搜索入口")
+                        prefs.edit().putInt(KEY_PHASE, 1).apply()
+                    } else AgentDebugLog.add(this, "阶段0：未找到可点击的搜索入口")
                 }
-                if (search?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) prefs.edit().putInt(KEY_PHASE, 1).apply()
+            }
+            10 -> {
+                val search = findSearchControl(root)
+                if (search?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
+                    AgentDebugLog.add(this, "阶段10：从通讯录进入联系人搜索")
+                    prefs.edit().putInt(KEY_PHASE, 1).apply()
+                } else AgentDebugLog.add(this, "阶段10：通讯录页面未找到搜索入口")
             }
             1 -> {
                 val field = findNode(root) { it.className?.toString()?.contains("EditText") == true }
                 if (field != null) {
-                    val args = android.os.Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "乘车码") }
+                    val query = if (prefs.getString(KEY_ACTION, "ride_code") == "wechat_message")
+                        prefs.getString(KEY_CONTACT, "").orEmpty() else "乘车码"
+                    val args = android.os.Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query) }
                     prefs.edit().putInt(KEY_PHASE, 2).apply()
-                    if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                    val set = field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                    AgentDebugLog.add(this, "阶段1：搜索输入框已找到，查询词写入=$set")
+                    if (!set) {
                         prefs.edit().putInt(KEY_PHASE, 1).apply()
                     }
-                }
+                } else AgentDebugLog.add(this, "阶段1：没有找到可编辑输入框")
             }
             2 -> {
-                // Submit on the next UI event, after the search screen has rendered the entered text.
+                // Submit the text first. WeChat can expose search suggestions before a real results page exists.
+                val input = findNode(root) { it.className?.toString()?.contains("EditText", ignoreCase = true) == true }
+                val imeSubmitted = input?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) == true
+                if (imeSubmitted) {
+                    AgentDebugLog.add(this, "阶段2：通过输入法搜索动作提交成功")
+                    prefs.edit().putInt(KEY_PHASE, 3).apply()
+                    return
+                }
                 val submit = findNode(root) { node ->
                     val label = (node.text?.toString() + " " + node.contentDescription?.toString()).trim()
                     label == "搜索" || label.equals("search", ignoreCase = true)
                 }
                 if (submit?.let(::clickableAncestor)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
+                    AgentDebugLog.add(this, "阶段2：点击搜索提交按钮成功")
                     prefs.edit().putInt(KEY_PHASE, 3).apply()
+                } else AgentDebugLog.add(this, "阶段2：输入法动作和搜索按钮都未提交；等待下一次界面事件")
+            }
+            3 -> {
+                val action = prefs.getString(KEY_ACTION, "ride_code")
+                if (action == "wechat_message") {
+                    val contact = prefs.getString(KEY_CONTACT, "").orEmpty()
+                    if (clickMatchingResult(root, contact)) {
+                        AgentDebugLog.add(this, "阶段3：联系人结果已点击")
+                        prefs.edit().putInt(KEY_PHASE, 4).apply()
+                    } else if (findChatInput(root) != null) {
+                        // The user may have selected the contact manually when WeChat hides result labels.
+                        AgentDebugLog.add(this, "阶段3：联系人结果无法读取；检测到聊天输入框，继续填草稿")
+                        prefs.edit().putInt(KEY_PHASE, 4).apply()
+                    } else AgentDebugLog.add(this, "阶段3：联系人结果尚未匹配到；可在微信里手动点开联系人")
                 } else if (clickRideCodeResult(root)) {
+                    AgentDebugLog.add(this, "阶段3：点击乘车码结果成功")
                     finishNavigation(prefs)
+                } else AgentDebugLog.add(this, "阶段3：结果页未找到可点击乘车码条目")
+            }
+            4 -> {
+                val field = findChatInput(root)
+                if (field == null) AgentDebugLog.add(this, "阶段4：未找到聊天输入框，等待界面更新")
+                else {
+                    val body = prefs.getString(KEY_MESSAGE, "").orEmpty()
+                    val args = android.os.Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, body) }
+                    if (field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                        AgentDebugLog.add(this, "阶段4：消息草稿已填入；未执行发送")
+                        finishNavigation(prefs)
+                    } else AgentDebugLog.add(this, "阶段4：输入框拒绝写入草稿")
                 }
             }
-            3 -> if (clickRideCodeResult(root)) finishNavigation(prefs)
         }
     }
 
@@ -57,6 +126,14 @@ class WeChatNavigationService : AccessibilityService() {
             if (match != null) return match
         }
         return null
+    }
+
+    private fun findSearchControl(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val node = findNode(root) { n ->
+            val label = "${n.text ?: ""} ${n.contentDescription ?: ""}".trim().lowercase()
+            label == "搜索" || label == "search" || label.contains("搜索联系人")
+        } ?: return null
+        return clickableAncestor(node)
     }
 
     private fun clickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -80,8 +157,33 @@ class WeChatNavigationService : AccessibilityService() {
             isRideCode && !isInput && bounds.top > screenHeight * 0.12
         }
         val target = matches.sortedBy { node -> Rect().also(node::getBoundsInScreen).top }
-            .firstNotNullOfOrNull(::clickableAncestor) ?: return false
+            .firstNotNullOfOrNull(::clickableAncestor)
+        if (target == null) {
+            AgentDebugLog.add(this, "结果扫描：下方匹配节点=${matches.size}，没有可点击父项")
+            return false
+        }
+        val clicked = target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        AgentDebugLog.add(this, "结果扫描：匹配节点=${matches.size}，点击结果=$clicked")
+        return clicked
+    }
+
+    private fun clickMatchingResult(root: AccessibilityNodeInfo, query: String): Boolean {
+        if (query.isBlank()) return false
+        val screenHeight = resources.displayMetrics.heightPixels
+        val matches = mutableListOf<AccessibilityNodeInfo>()
+        collectNodes(root, matches) { node ->
+            val label = "${node.text ?: ""} ${node.contentDescription ?: ""}".trim()
+            val bounds = Rect().also(node::getBoundsInScreen)
+            !node.className?.toString().orEmpty().contains("EditText", ignoreCase = true) &&
+                label.contains(query, ignoreCase = true) && bounds.top > screenHeight * 0.12
+        }
+        val target = matches.sortedBy { Rect().also(it::getBoundsInScreen).top }.firstNotNullOfOrNull(::clickableAncestor) ?: return false
         return target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    }
+
+    private fun findChatInput(root: AccessibilityNodeInfo): AccessibilityNodeInfo? = findNode(root) { node ->
+        node.className?.toString()?.contains("EditText", ignoreCase = true) == true &&
+            Rect().also(node::getBoundsInScreen).top > resources.displayMetrics.heightPixels * 0.45
     }
 
     private fun collectNodes(
@@ -94,6 +196,7 @@ class WeChatNavigationService : AccessibilityService() {
     }
 
     private fun finishNavigation(prefs: android.content.SharedPreferences) {
+        AgentDebugLog.add(this, "导航流程结束")
         prefs.edit().putBoolean(KEY_ACTIVE, false).putInt(KEY_PHASE, 0).apply()
     }
 
@@ -101,11 +204,31 @@ class WeChatNavigationService : AccessibilityService() {
         const val PREFS = "wechat_navigation"
         const val KEY_ACTIVE = "open_ride_code"
         const val KEY_PHASE = "phase"
+        const val KEY_ACTION = "action"
+        const val KEY_CONTACT = "contact"
+        const val KEY_MESSAGE = "message"
 
         fun accessibilityEnabled(context: android.content.Context): Boolean {
-            val expected = "${context.packageName}/${WeChatNavigationService::class.java.name}"
+            val expected = android.content.ComponentName(context, WeChatNavigationService::class.java)
             val enabled = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
-            return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
+            val listedInSecureSettings = enabled.split(':').any { raw ->
+                android.content.ComponentName.unflattenFromString(raw)?.let { component ->
+                    component.packageName == expected.packageName && component.className == expected.className
+                } == true
+            }
+            if (listedInSecureSettings) return true
+
+            // Some Android builds format the secure setting differently. Ask the
+            // framework's accessibility manager as a fallback before prompting again.
+            val manager = context.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+                ?: return false
+            return manager.getEnabledAccessibilityServiceList(
+                android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK
+            ).any { service ->
+                android.content.ComponentName.unflattenFromString(service.id)?.let { component ->
+                    component.packageName == expected.packageName && component.className == expected.className
+                } == true
+            }
         }
     }
 }

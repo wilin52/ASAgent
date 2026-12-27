@@ -24,4 +24,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "ASAgent"
 include(":app")
- 
+include(":llamaAndroid")
+project(":llamaAndroid").projectDir = file("third_party/llama.cpp/examples/llama.android/lib")

@@ -9,12 +9,16 @@ import androidx.core.app.NotificationCompat
 
 class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val task = intent.getStringExtra("task") ?: "你的定时任务时间到了"
+        val permissionMissing = android.os.Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        AgentDebugLog.add(context, "提醒广播已触发；通知权限缺失=$permissionMissing")
+        if (permissionMissing) return
         val manager = context.getSystemService(NotificationManager::class.java)
         val channelId = "agent_reminders"
         manager.createNotificationChannel(
             NotificationChannel(channelId, "定时任务提醒", NotificationManager.IMPORTANCE_DEFAULT)
         )
-        val task = intent.getStringExtra("task") ?: "你的定时任务时间到了"
         val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle("AS 语音助手提醒")
