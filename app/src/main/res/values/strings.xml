@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">个人助手</string>
+    <string name="accessibility_description">根据你的操作，在微信内搜索“乘车码”并停留在结果页供你选择。</string>
+</resources>
