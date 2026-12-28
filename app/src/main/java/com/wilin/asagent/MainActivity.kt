@@ -5,12 +5,16 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.app.AlarmManager
 import android.app.PendingIntent
+import android.provider.AlarmClock
 import android.speech.RecognizerIntent
+import android.speech.RecognitionListener
+import android.speech.SpeechRecognizer
 import java.net.HttpURLConnection
 import java.net.URL
 import org.json.JSONObject
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,7 +26,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.*
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,7 +54,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { ASAgentTheme { AssistantScreen(::openApp, ::scheduleReminder, ::openWeChatRideCode, ::prepareWeChatMessage, ::searchAmapPoi) } }
+        setContent { ASAgentTheme { AssistantScreen(::openApp, ::scheduleReminder, ::openWeChatRideCode, ::prepareWeChatMessage, ::searchAmapPoi, ::setAlarm) } }
     }
 
     private fun openWeChatRideCode(): String {
@@ -55,6 +66,7 @@ class MainActivity : ComponentActivity() {
         }
         getSharedPreferences(WeChatNavigationService.PREFS, MODE_PRIVATE).edit()
             .putBoolean(WeChatNavigationService.KEY_ACTIVE, true).putInt(WeChatNavigationService.KEY_PHASE, 0)
+            .putInt(WeChatNavigationService.KEY_BACK_COUNT, 0)
             .putString(WeChatNavigationService.KEY_ACTION, "ride_code").apply()
         return if (openApp("com.tencent.mm")) "正在微信中搜索乘车码；如果出现多个结果，请选择你所在城市对应的小程序"
         else "没有找到微信，请先安装并登录微信"
@@ -71,7 +83,8 @@ class MainActivity : ComponentActivity() {
             .putString(WeChatNavigationService.KEY_ACTION, "wechat_message")
             .putString(WeChatNavigationService.KEY_CONTACT, contact)
             .putString(WeChatNavigationService.KEY_MESSAGE, message)
-            .putInt(WeChatNavigationService.KEY_PHASE, 0).apply()
+            .putInt(WeChatNavigationService.KEY_PHASE, 0)
+            .putInt(WeChatNavigationService.KEY_BACK_COUNT, 0).apply()
         AgentDebugLog.add(this, "准备微信消息草稿；联系人和正文已保存在本机任务状态")
         return if (openApp("com.tencent.mm")) "正在打开微信并准备草稿；不会自动发送" else "没有找到微信，请先安装并登录微信"
     }
@@ -108,6 +121,24 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
+    private fun setAlarm(request: AlarmRequest): String {
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM)
+            .putExtra(AlarmClock.EXTRA_MESSAGE, request.label)
+        request.hour?.let { intent.putExtra(AlarmClock.EXTRA_HOUR, it) }
+        request.minute?.let { intent.putExtra(AlarmClock.EXTRA_MINUTES, it) }
+        request.days?.let { intent.putIntegerArrayListExtra(AlarmClock.EXTRA_DAYS, ArrayList(it)) }
+        if (request.hour != null) intent.putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+        return try {
+            startActivity(intent)
+            val time = request.hour?.let { "%02d:%02d".format(it, request.minute ?: 0) }
+            AgentDebugLog.add(this, "本地闹钟指令已交给系统时钟；时间=${time ?: "未指定"}；重复=${request.days?.joinToString() ?: "单次"}")
+            if (time == null) "已打开系统时钟，请选择闹钟时间" else "已请求系统时钟设置闹钟：$time${request.days?.let { "（重复）" }.orEmpty()}"
+        } catch (error: Exception) {
+            AgentDebugLog.add(this, "系统时钟不支持设置闹钟：${error.message}")
+            "无法打开系统时钟，请确认手机时钟应用可用"
+        }
+    }
+
     private fun openApp(packageName: String): Boolean {
         val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return false
         startActivity(launch)
@@ -116,7 +147,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (String, Long) -> Boolean, openWeChatRideCode: () -> String, openWeChatMessage: (String, String) -> String, searchAmapPoi: (String, String) -> String) {
+private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (String, Long) -> Boolean, openWeChatRideCode: () -> String, openWeChatMessage: (String, String) -> String, searchAmapPoi: (String, String) -> String, setAlarm: (AlarmRequest) -> String) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val configStore = remember { ModelConfigStore(context.applicationContext) }
@@ -127,6 +158,11 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
     var configuredKey by remember { mutableStateOf("") }
     var configMessage by remember { mutableStateOf("") }
     var settingsPage by remember { mutableStateOf("") }
+    var selectedRun by remember { mutableStateOf<RunSession?>(null) }
+    var logRefresh by remember { mutableIntStateOf(0) }
+    BackHandler(enabled = settingsPage.isNotEmpty()) {
+        settingsPage = if (settingsPage == "hub") "" else "hub"
+    }
     var providerDialog by remember { mutableStateOf(false) }
     var modelDialog by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { selectedProvider = runCatching { configStore.getActiveProvider(providers.first()) }.getOrDefault(providers.first()) }
@@ -163,6 +199,21 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
     var localModelInstalled by remember { mutableStateOf(LocalModelRuntime.isInstalled(context)) }
     var localDownloadProgress by remember { mutableStateOf("") }
     var localDownloading by remember { mutableStateOf(false) }
+    var showSpeechDialog by remember { mutableStateOf(false) }
+    var speechRecording by remember { mutableStateOf(false) }
+    var speechLevel by remember { mutableFloatStateOf(0f) }
+    var speechPartialText by remember { mutableStateOf("") }
+    var speechAccumulatedText by remember { mutableStateOf("") }
+    var speechStatus by remember { mutableStateOf("") }
+    var speechSecondsLeft by remember { mutableIntStateOf(60) }
+    var speechFinishRequested by remember { mutableStateOf(false) }
+    var startSpeechRequested by remember { mutableStateOf(false) }
+    var speechTimeoutJob by remember { mutableStateOf<Job?>(null) }
+    val speechRecognizer = remember(context) {
+        runCatching {
+            if (SpeechRecognizer.isRecognitionAvailable(context)) SpeechRecognizer.createSpeechRecognizer(context) else null
+        }.getOrNull()
+    }
     var accessibilityOn by remember { mutableStateOf(WeChatNavigationService.accessibilityEnabled(context)) }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(settingsPage) {
@@ -241,18 +292,26 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
         autoSubmitRequest = null
         submitWithLocalFirst(request)
     }
-    val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val text = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+    val handleSpeechText = rememberUpdatedState<(String?) -> Unit>({ text ->
         if (!text.isNullOrBlank()) {
+            AgentDebugLog.startSession(context, text.trim())
             utterance = text; pending = true; status = "请检查任务内容，再确认执行"
             val parsed = parseWeChatMessage(text)
+            val parsedAlarm = parseAlarmRequest(text)
             messagePreview = false
-            if (parsed != null) {
+            if (isRideCodeRequest(text)) {
+                pending = false
+                AgentDebugLog.add(context, "本地识别微信乘车码快捷指令；直接启动微信导航流程")
+                status = openWeChatRideCode()
+            } else if (parsed != null) {
                 messageContact = parsed.first
                 messageBody = parsed.second
                 pending = false
                 AgentDebugLog.add(context, "本地识别微信草稿指令；联系人=${parsed.first}，开始直接填入草稿")
                 status = openWeChatMessage(parsed.first, parsed.second)
+            } else if (parsedAlarm != null) {
+                pending = false
+                status = setAlarm(parsedAlarm)
             }
             navigationDestination = parseNavigationDestination(text).orEmpty()
             navigationMode = parseTravelMode(text)
@@ -264,9 +323,133 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
                     AgentDebugLog.add(context, "本地规则识别导航目的地，方式=${travelModeLabel(navigationMode)}")
                     status = searchAmapPoi(navigationDestination, navigationMode)
                 }
-            } else if (parsed == null && !isRideCodeRequest(text)) autoSubmitRequest = text
+            } else if (parsed == null && parsedAlarm == null && !isRideCodeRequest(text)) autoSubmitRequest = text
         }
         else status = "没有识别到语音，请重试"
+    })
+    val speechListener = remember(speechRecognizer) {
+        object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) { speechStatus = "正在聆听…" }
+            override fun onBeginningOfSpeech() { speechStatus = "正在聆听…" }
+            override fun onRmsChanged(rmsdB: Float) {
+                speechLevel = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+            }
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+            override fun onEndOfSpeech() { speechStatus = "正在识别…" }
+            override fun onError(error: Int) {
+                speechLevel = 0f
+                if (showSpeechDialog && speechRecording && !speechFinishRequested &&
+                    (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH)
+                ) {
+                    speechStatus = "继续聆听…"
+                    scope.launch {
+                        delay(250)
+                        if (showSpeechDialog && speechRecording && !speechFinishRequested) {
+                            runCatching { speechRecognizer?.startListening(speechRequest()) }
+                        }
+                    }
+                    return
+                }
+                speechTimeoutJob?.cancel()
+                speechRecording = false
+                if (showSpeechDialog) {
+                    val errorText = when (error) {
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT, SpeechRecognizer.ERROR_NO_MATCH -> "没有听清，请再说一次"
+                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "语音识别网络暂不可用"
+                        else -> "语音识别失败，请重试（$error）"
+                    }
+                    showSpeechDialog = false
+                    status = errorText
+                }
+            }
+            override fun onResults(results: Bundle?) {
+                speechLevel = 0f
+                val recognized = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
+                if (recognized.isNotBlank()) {
+                    speechAccumulatedText = listOf(speechAccumulatedText, recognized).filter(String::isNotBlank).joinToString("，")
+                    speechPartialText = speechAccumulatedText
+                }
+                if (speechFinishRequested) {
+                    speechTimeoutJob?.cancel()
+                    speechRecording = false
+                    showSpeechDialog = false
+                    handleSpeechText.value(speechAccumulatedText.ifBlank { recognized }.ifBlank { null })
+                } else if (showSpeechDialog && speechRecording) {
+                    speechStatus = "继续聆听… ${speechSecondsLeft} 秒"
+                    scope.launch {
+                        delay(250)
+                        if (showSpeechDialog && speechRecording && !speechFinishRequested) {
+                            runCatching { speechRecognizer?.startListening(speechRequest()) }
+                                .onFailure { speechStatus = "续听失败，请点完成" }
+                        }
+                    }
+                }
+            }
+            override fun onPartialResults(partialResults: Bundle?) {
+                speechPartialText = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+            }
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+        }
+    }
+    fun startSpeechCapture() {
+        val recognizer = speechRecognizer
+        if (recognizer == null) {
+            showSpeechDialog = false
+            status = "此设备没有可用的语音识别服务"
+            return
+        }
+        try {
+            recognizer.setRecognitionListener(speechListener)
+            speechPartialText = ""
+            speechAccumulatedText = ""
+            speechFinishRequested = false
+            speechLevel = 0f
+            speechSecondsLeft = 60
+            speechStatus = "正在聆听… 最长 1 分钟"
+            showSpeechDialog = true
+            speechRecording = true
+            recognizer.startListening(speechRequest())
+            speechTimeoutJob?.cancel()
+            speechTimeoutJob = scope.launch {
+                for (seconds in 60 downTo 1) {
+                    speechSecondsLeft = seconds
+                    delay(1_000)
+                }
+                if (speechRecording && showSpeechDialog) {
+                    speechStatus = "已到 1 分钟，正在整理识别结果…"
+                    speechFinishRequested = true
+                    recognizer.stopListening()
+                }
+            }
+        } catch (_: Exception) {
+            speechRecording = false
+            showSpeechDialog = false
+            status = "无法启动录音，请检查麦克风权限和语音识别服务"
+        }
+    }
+    fun cancelSpeechCapture() {
+        speechTimeoutJob?.cancel()
+        speechFinishRequested = true
+        runCatching { speechRecognizer?.cancel() }
+        speechRecording = false
+        speechLevel = 0f
+        showSpeechDialog = false
+        status = "已取消语音输入"
+    }
+    val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startSpeechRequested = true else status = "需要麦克风权限才能开始语音输入"
+    }
+    LaunchedEffect(startSpeechRequested) {
+        if (startSpeechRequested) {
+            startSpeechRequested = false
+            startSpeechCapture()
+        }
+    }
+    DisposableEffect(speechRecognizer) {
+        onDispose {
+            speechTimeoutJob?.cancel()
+            speechRecognizer?.destroy()
+        }
     }
     val apps = listOf(
         Triple("微信", "消息与联系人", "com.tencent.mm"),
@@ -276,8 +459,10 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
     )
     if (settingsPage == "models") {
         Column(Modifier.fillMaxSize().background(Page).windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
-            TextButton(onClick = { settingsPage = "hub" }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) { Text("‹ 设置", color = Green, fontSize = 15.sp) }
-            Text("模型配置", color = Ink, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { settingsPage = "hub" }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)) { Text("‹ 设置", color = Green, fontSize = 16.sp) }
+                Text("模型配置", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 8.dp))
+            }
             Text("每个服务商独立保存模型、接口地址和密钥", color = Muted, modifier = Modifier.padding(top = 4.dp, bottom = 18.dp))
             Card(onClick = { providerDialog = true }, colors = CardDefaults.cardColors(containerColor = Surface), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -313,8 +498,7 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
     }
     if (settingsPage == "apps") {
         Column(Modifier.fillMaxSize().background(Page).windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp)) {
-            TextButton(onClick = { settingsPage = "hub" }) { Text("‹ 设置", color = Green) }
-            Text("已连接的应用", color = Ink, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+            PageHeader("已连接的应用", "‹ 设置", { settingsPage = "hub" })
             Text("点按打开应用", color = Muted, modifier = Modifier.padding(top = 5.dp, bottom = 12.dp))
             apps.forEach { (name, detail, pkg) ->
                 Card(onClick = { status = if (openApp(pkg)) "$name 已打开" else "未找到$name。请确认已安装。" }, colors = CardDefaults.cardColors(containerColor = Surface), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
@@ -329,8 +513,7 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
     }
     if (settingsPage == "local-model") {
         Column(Modifier.fillMaxSize().background(Page).windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp)) {
-            TextButton(onClick = { settingsPage = "hub" }) { Text("‹ 设置", color = Green) }
-            Text("本地小模型", color = Ink, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+            PageHeader("本地小模型", "‹ 设置", { settingsPage = "hub" })
             Text("Qwen3 0.6B · Q4_K_M · 1024 tokens", color = Muted, modifier = Modifier.padding(top = 5.dp, bottom = 14.dp))
             Card(colors = CardDefaults.cardColors(containerColor = Surface), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -366,8 +549,7 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
     }
     if (settingsPage == "reminders") {
         Column(Modifier.fillMaxSize().background(Page).windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp)) {
-            TextButton(onClick = { settingsPage = "hub" }) { Text("‹ 设置", color = Green) }
-            Text("定时提醒", color = Ink, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+            PageHeader("定时提醒", "‹ 设置", { settingsPage = "hub" })
             Text("到点通知你执行；不会后台操作其他 App", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp))
             Card(colors = CardDefaults.cardColors(containerColor = Surface), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.fillMaxWidth().padding(14.dp)) {
@@ -390,8 +572,7 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
     }
     if (settingsPage == "hub") {
         Column(Modifier.fillMaxSize().background(Page).windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp)) {
-            TextButton(onClick = { settingsPage = "" }) { Text("‹ 主页", color = Green) }
-            Text("设置", color = Ink, fontSize = 29.sp, fontWeight = FontWeight.Bold)
+            PageHeader("设置", "‹ 主页", { settingsPage = "" })
             Text("模型、应用与提醒", color = Muted, modifier = Modifier.padding(top = 4.dp, bottom = 18.dp))
             listOf(Triple("模型与 API", "厂商、模型和密钥", "models"), Triple("本地小模型", "Qwen3 0.6B · Q4 · 本地优先识别", "local-model"), Triple("可连接的应用", "微信、高德、网易邮箱、Gmail", "apps"), Triple("定时提醒", "管理提醒任务", "reminders")).forEach { (title, detail, page) ->
                 Card(onClick = { settingsPage = page }, colors = CardDefaults.cardColors(containerColor = Surface), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
@@ -406,15 +587,31 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
         return
     }
     if (settingsPage == "logs") {
-        val logs = AgentDebugLog.read(context)
+        val sessions = remember(logRefresh) { AgentDebugLog.sessions(context) }
         val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
         Column(Modifier.fillMaxSize().background(Page).windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 20.dp)) {
-            TextButton(onClick = { settingsPage = "hub" }) { Text("‹ 设置", color = Green) }
-            Text("运行日志", color = Ink, fontSize = 27.sp, fontWeight = FontWeight.Bold)
-            Text(logs, color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 12.dp))
+            TextButton(onClick = { if (selectedRun != null) selectedRun = null else settingsPage = "hub" }, modifier = Modifier.heightIn(min = 48.dp)) { Text(if (selectedRun == null) "‹ 设置" else "‹ 运行记录", color = Green, fontSize = 16.sp) }
+            Text(selectedRun?.title ?: "运行记录", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            if (selectedRun == null) {
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 10.dp)) {
+                    if (sessions.isEmpty()) Text("暂无任务记录", color = Muted)
+                    sessions.forEach { session ->
+                        Card(onClick = { selectedRun = session; clipboard.setText(androidx.compose.ui.text.AnnotatedString(session.log)) }, colors = CardDefaults.cardColors(containerColor = Surface), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                                Text(session.title, color = Ink, fontWeight = FontWeight.SemiBold)
+                                Text(java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(session.startedAt)), color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
+                                Text("点开查看并复制本条执行日志", color = Green, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text("已复制本次任务日志", color = Green, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                Text(selectedRun!!.log, color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 10.dp))
+                OutlinedButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(selectedRun!!.log)) }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) { Text("复制本条任务记录") }
+            }
             Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(logs)) }, modifier = Modifier.weight(1f)) { Text("复制") }
-                OutlinedButton(onClick = { AgentDebugLog.clear(context); settingsPage = "hub" }, modifier = Modifier.weight(1f)) { Text("清空") }
+                OutlinedButton(onClick = { AgentDebugLog.clear(context); selectedRun = null; logRefresh++ }, modifier = Modifier.fillMaxWidth()) { Text("清空全部任务记录") }
             }
         }
         return
@@ -423,9 +620,8 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 96.dp)) {
         Spacer(Modifier.height(50.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { settingsPage = "hub" }, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 8.dp)) { Text("⚙ 设置", color = Green, fontSize = 16.sp) }
-            Spacer(Modifier.weight(1f))
-            Text("AS · 语音助手", color = Muted, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text("个人助手", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            TextButton(onClick = { settingsPage = "hub" }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) { Text("⚙ 设置", color = Green, fontSize = 16.sp) }
         }
         if (!accessibilityOn) {
             Card(onClick = { startAccessibilitySettings(context) }, colors = CardDefaults.cardColors(containerColor = Color(0xFF30281B)), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
@@ -491,14 +687,51 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
         Text("云端请求会自动提交；本地导航和微信草稿在手机执行", color = Muted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 18.dp))
     }
     Button(onClick = {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "请说出要执行的任务")
-        }
-        try { speech.launch(intent) } catch (_: Exception) { status = "此设备暂不支持语音识别" }
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            startSpeechRequested = true
+        } else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
     }, shape = RoundedCornerShape(18.dp), colors = ButtonDefaults.buttonColors(containerColor = Green), modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 22.dp, vertical = 10.dp).navigationBarsPadding().height(58.dp)) {
         Text("🎙  开始说话", color = Color(0xFF00382D), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+    }
+    if (showSpeechDialog) {
+        Dialog(onDismissRequest = ::cancelSpeechCapture) {
+            Card(colors = CardDefaults.cardColors(containerColor = Surface), shape = RoundedCornerShape(26.dp)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("正在听你说", color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                    Text("说完自动识别 · 最长 1 分钟", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 5.dp))
+                    Row(Modifier.fillMaxWidth().height(74.dp).padding(top = 18.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                        repeat(25) { index ->
+                            val scale = 8 + (index * 17 % 35)
+                            val targetHeight = if (speechRecording) (5f + speechLevel * scale).dp else 5.dp
+                            val barHeight by animateDpAsState(targetValue = targetHeight, animationSpec = tween(110), label = "voice-wave-$index")
+                            Box(Modifier.padding(horizontal = 2.dp).width(5.dp).height(barHeight).clip(RoundedCornerShape(50)).background(if (speechRecording) Green else Muted.copy(alpha = 0.45f)))
+                        }
+                    }
+                    Text(
+                        speechPartialText.ifBlank { speechStatus.ifBlank { "请说出要执行的指令" } },
+                        color = if (speechPartialText.isBlank()) Muted else Ink,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(top = 8.dp)
+                    )
+                    if (speechRecording) Text("00:${speechSecondsLeft.toString().padStart(2, '0')}", color = Green, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                    Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(onClick = ::cancelSpeechCapture, modifier = Modifier.weight(1f)) { Text("取消说话", color = Muted) }
+                        Button(
+                            onClick = {
+                                speechStatus = "正在整理识别结果…"
+                                speechFinishRequested = true
+                                speechTimeoutJob?.cancel()
+                                speechRecognizer?.stopListening()
+                            },
+                            enabled = speechRecording,
+                            colors = ButtonDefaults.buttonColors(containerColor = Green),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("完成", color = Color(0xFF00382D)) }
+                    }
+                }
+            }
+        }
     }
     }
 }
@@ -508,6 +741,16 @@ private fun endpointFor(provider: String): String = when (provider) {
     "DeepSeek" -> "https://api.deepseek.com/chat/completions"
     "MiniMax" -> "https://api.minimax.io/v1/chat/completions"
     else -> "https://api.openai.com/v1/chat/completions"
+}
+
+private fun speechRequest() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+    // Some recognizers ignore these; the dialog re-arms recognition between speech segments.
+    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 60_000L)
+    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 60_000L)
 }
 
 private fun startAccessibilitySettings(context: android.content.Context) {
@@ -527,6 +770,97 @@ private fun parseWeChatMessage(text: String): Pair<String, String>? {
     val contact = match.groupValues[1].trim().removeSuffix("发").trim()
     val message = match.groupValues[2].trim().trimStart('：', ':', '，', ',')
     return if (contact.isNotBlank() && message.isNotBlank()) contact to message else null
+}
+
+private data class AlarmRequest(
+    val hour: Int?,
+    val minute: Int?,
+    val days: List<Int>?,
+    val label: String = "ASAgent语音闹钟"
+)
+
+private fun parseAlarmRequest(text: String): AlarmRequest? {
+    val normalized = text.trim()
+    if (listOf("闹钟", "叫醒", "起床", "叫我").none(normalized::contains)) return null
+
+    val relativeMinutes = when {
+        normalized.contains("半小时后") || normalized.contains("半小时之后") -> 30
+        else -> {
+            val minutesMatch = Regex("([0-9零〇一二三四五六七八九十]{1,3})分钟(?:之后|后)").find(normalized)
+            val hoursMatch = Regex("([0-9零〇一二三四五六七八九十]{1,3})小时(?:之后|后)").find(normalized)
+            when {
+                minutesMatch != null -> (parseChineseNumber(minutesMatch.groupValues[1]) ?: return null).toLong()
+                hoursMatch != null -> (parseChineseNumber(hoursMatch.groupValues[1]) ?: return null).toLong() * 60
+                else -> null
+            }
+        }
+    }
+    if (relativeMinutes != null) {
+        val target = java.util.Calendar.getInstance().apply { add(java.util.Calendar.MINUTE, relativeMinutes.toInt()) }
+        return AlarmRequest(target.get(java.util.Calendar.HOUR_OF_DAY), target.get(java.util.Calendar.MINUTE), null)
+    }
+
+    val time = Regex("(?:([0-9]{1,2})[:：]([0-9]{1,2})|([0-9零〇一二三四五六七八九十]{1,3})点(?:(半)|([0-9零〇一二三四五六七八九十]{1,2})分?)?)")
+        .find(normalized)
+    val hour: Int?
+    val minute: Int?
+    if (time == null) {
+        hour = null
+        minute = null
+    } else if (time.groupValues[1].isNotEmpty()) {
+        hour = time.groupValues[1].toIntOrNull() ?: return null
+        minute = time.groupValues[2].toIntOrNull() ?: return null
+    } else {
+        hour = parseChineseNumber(time.groupValues[3]) ?: return null
+        minute = when {
+            time.groupValues[4] == "半" -> 30
+            time.groupValues[5].isNotEmpty() -> parseChineseNumber(time.groupValues[5]) ?: return null
+            else -> 0
+        }
+    }
+
+    val adjustedHour = if (hour == null) null else when {
+        (normalized.contains("下午") || normalized.contains("晚上") || normalized.contains("傍晚") || normalized.contains("夜里")) && hour in 1..11 -> hour + 12
+        normalized.contains("中午") && hour in 1..10 -> hour + 12
+        else -> hour
+    }
+    if (adjustedHour != null && adjustedHour !in 0..23) return null
+    if (minute != null && minute !in 0..59) return null
+
+    val days = when {
+        listOf("每天", "每日", "天天").any(normalized::contains) -> (java.util.Calendar.SUNDAY..java.util.Calendar.SATURDAY).toList()
+        listOf("工作日", "每个工作日").any(normalized::contains) -> listOf(
+            java.util.Calendar.MONDAY, java.util.Calendar.TUESDAY, java.util.Calendar.WEDNESDAY,
+            java.util.Calendar.THURSDAY, java.util.Calendar.FRIDAY
+        )
+        listOf("周末", "每个周末").any(normalized::contains) -> listOf(java.util.Calendar.SATURDAY, java.util.Calendar.SUNDAY)
+        else -> {
+            val dayMap = mapOf(
+                '一' to java.util.Calendar.MONDAY, '二' to java.util.Calendar.TUESDAY,
+                '三' to java.util.Calendar.WEDNESDAY, '四' to java.util.Calendar.THURSDAY,
+                '五' to java.util.Calendar.FRIDAY, '六' to java.util.Calendar.SATURDAY,
+                '日' to java.util.Calendar.SUNDAY, '天' to java.util.Calendar.SUNDAY
+            )
+            val found = Regex("(?:周|星期|礼拜)([一二三四五六日天])").findAll(normalized)
+                .mapNotNull { dayMap[it.groupValues[1].firstOrNull()] }.distinct().toList()
+            found.ifEmpty { null }
+        }
+    }
+    return AlarmRequest(adjustedHour, minute, days)
+}
+
+private fun parseChineseNumber(value: String): Int? {
+    value.toIntOrNull()?.let { return it }
+    val digits = mapOf('零' to 0, '〇' to 0, '一' to 1, '二' to 2, '三' to 3, '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9)
+    if (value == "十") return 10
+    if ('十' in value) {
+        val parts = value.split('十', limit = 2)
+        val tens = if (parts[0].isEmpty()) 1 else digits[parts[0].last()] ?: return null
+        val units = if (parts.size < 2 || parts[1].isEmpty()) 0 else digits[parts[1].first()] ?: return null
+        return tens * 10 + units
+    }
+    if (value.length == 1) return digits[value.first()]
+    return null
 }
 
 private fun parseNavigationDestination(text: String): String? {
@@ -552,6 +886,18 @@ private fun parseExplicitTravelMode(text: String): String? {
         listOf("步行", "走路", "徒步").any(value::contains) -> "walk"
         listOf("驾车", "开车", "自驾").any(value::contains) -> "drive"
         else -> null
+    }
+}
+
+@Composable
+private fun PageHeader(title: String, backLabel: String, onBack: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(
+            onClick = onBack,
+            modifier = Modifier.heightIn(min = 48.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+        ) { Text(backLabel, color = Green, fontSize = 16.sp) }
+        Text(title, color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 8.dp))
     }
 }
 

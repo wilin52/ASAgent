@@ -31,18 +31,24 @@ class WeChatNavigationService : AccessibilityService() {
                     val contacts = findNode(root) { node ->
                         node.text?.toString()?.trim() == "通讯录" || node.contentDescription?.toString()?.trim() == "通讯录"
                     }?.let(::clickableAncestor)
+                    val search = findSearchControl(root)
                     if (contacts?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
                         AgentDebugLog.add(this, "阶段0：进入微信通讯录")
                         prefs.edit().putInt(KEY_PHASE, 10).apply()
-                    } else if (findSearchControl(root) != null && performGlobalAction(GLOBAL_ACTION_BACK)) {
-                        AgentDebugLog.add(this, "阶段0：当前停在搜索子页，返回微信主界面后重试通讯录")
-                    } else AgentDebugLog.add(this, "阶段0：未找到通讯录入口，等待微信主界面")
+                    } else if (search?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
+                        AgentDebugLog.add(this, "阶段0：从当前微信页面打开搜索，查找联系人")
+                        prefs.edit().putInt(KEY_PHASE, 1).putInt(KEY_BACK_COUNT, 0).apply()
+                    } else {
+                        returnToWeChatHome(prefs)
+                    }
                 } else {
                     val search = findSearchControl(root)
                     if (search?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
                         AgentDebugLog.add(this, "阶段0：点击微信全局搜索入口")
-                        prefs.edit().putInt(KEY_PHASE, 1).apply()
-                    } else AgentDebugLog.add(this, "阶段0：未找到可点击的搜索入口")
+                        prefs.edit().putInt(KEY_PHASE, 1).putInt(KEY_BACK_COUNT, 0).apply()
+                    } else if (search == null) {
+                        returnToWeChatHome(prefs)
+                    } else AgentDebugLog.add(this, "阶段0：搜索入口不可点击，等待微信界面更新")
                 }
             }
             10 -> {
@@ -197,7 +203,19 @@ class WeChatNavigationService : AccessibilityService() {
 
     private fun finishNavigation(prefs: android.content.SharedPreferences) {
         AgentDebugLog.add(this, "导航流程结束")
-        prefs.edit().putBoolean(KEY_ACTIVE, false).putInt(KEY_PHASE, 0).apply()
+        prefs.edit().putBoolean(KEY_ACTIVE, false).putInt(KEY_PHASE, 0).putInt(KEY_BACK_COUNT, 0).apply()
+    }
+
+    private fun returnToWeChatHome(prefs: android.content.SharedPreferences) {
+        val count = prefs.getInt(KEY_BACK_COUNT, 0)
+        if (count >= 5) {
+            AgentDebugLog.add(this, "阶段0：已尝试返回微信主界面 5 次；停止自动返回，等待用户操作")
+            return
+        }
+        if (performGlobalAction(GLOBAL_ACTION_BACK)) {
+            prefs.edit().putInt(KEY_BACK_COUNT, count + 1).apply()
+            AgentDebugLog.add(this, "阶段0：当前不在微信主界面，执行返回 ${count + 1}/5")
+        } else AgentDebugLog.add(this, "阶段0：系统拒绝返回操作")
     }
 
     companion object {
@@ -207,6 +225,7 @@ class WeChatNavigationService : AccessibilityService() {
         const val KEY_ACTION = "action"
         const val KEY_CONTACT = "contact"
         const val KEY_MESSAGE = "message"
+        const val KEY_BACK_COUNT = "home_back_count"
 
         fun accessibilityEnabled(context: android.content.Context): Boolean {
             val expected = android.content.ComponentName(context, WeChatNavigationService::class.java)
