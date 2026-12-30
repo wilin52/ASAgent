@@ -3,15 +3,14 @@ package com.wilin.asagent
 import android.content.Intent
 import android.Manifest
 import android.content.pm.PackageManager
-import android.app.AlarmManager
-import android.app.PendingIntent
-import android.provider.AlarmClock
 import android.speech.RecognizerIntent
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
-import java.net.HttpURLConnection
-import java.net.URL
-import org.json.JSONObject
+import androidx.activity.viewModels
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -32,6 +31,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -51,103 +53,38 @@ private val Page = Color(0xFF101513)
 private val Surface = Color(0xFF1A211F)
 
 class MainActivity : ComponentActivity() {
+    private val agent by viewModels<AgentViewModel>()
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            PowerOptimizer.trim(applicationContext)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { ASAgentTheme { AssistantScreen(::openApp, ::scheduleReminder, ::openWeChatRideCode, ::prepareWeChatMessage, ::searchAmapPoi, ::setAlarm) } }
-    }
-
-    private fun openWeChatRideCode(): String {
-        AgentDebugLog.add(this, "收到乘车码快捷操作")
-        if (!WeChatNavigationService.accessibilityEnabled(this)) {
-            AgentDebugLog.add(this, "无障碍权限未开启，跳转系统设置")
-            startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            return "请在无障碍设置中启用 ASAgent 微信导航，然后返回重试"
-        }
-        getSharedPreferences(WeChatNavigationService.PREFS, MODE_PRIVATE).edit()
-            .putBoolean(WeChatNavigationService.KEY_ACTIVE, true).putInt(WeChatNavigationService.KEY_PHASE, 0)
-            .putInt(WeChatNavigationService.KEY_BACK_COUNT, 0)
-            .putString(WeChatNavigationService.KEY_ACTION, "ride_code").apply()
-        return if (openApp("com.tencent.mm")) "正在微信中搜索乘车码；如果出现多个结果，请选择你所在城市对应的小程序"
-        else "没有找到微信，请先安装并登录微信"
-    }
-
-    private fun prepareWeChatMessage(contact: String, message: String): String {
-        if (!WeChatNavigationService.accessibilityEnabled(this)) {
-            AgentDebugLog.add(this, "微信消息草稿：无障碍权限未开启")
-            startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            return "请先启用 ASAgent 微信导航，再回来确认并重试"
-        }
-        getSharedPreferences(WeChatNavigationService.PREFS, MODE_PRIVATE).edit()
-            .putBoolean(WeChatNavigationService.KEY_ACTIVE, true)
-            .putString(WeChatNavigationService.KEY_ACTION, "wechat_message")
-            .putString(WeChatNavigationService.KEY_CONTACT, contact)
-            .putString(WeChatNavigationService.KEY_MESSAGE, message)
-            .putInt(WeChatNavigationService.KEY_PHASE, 0)
-            .putInt(WeChatNavigationService.KEY_BACK_COUNT, 0).apply()
-        AgentDebugLog.add(this, "准备微信消息草稿；联系人和正文已保存在本机任务状态")
-        return if (openApp("com.tencent.mm")) "正在打开微信并准备草稿；不会自动发送" else "没有找到微信，请先安装并登录微信"
-    }
-
-    private fun searchAmapPoi(destination: String, mode: String): String {
-        val encoded = android.net.Uri.encode(destination)
-        val uri = when (mode) {
-            "drive" -> android.net.Uri.parse("androidamap://keywordNavi?sourceApplication=ASAgent&keyword=$encoded&style=0")
-            else -> {
-                val routeType = when (mode) { "transit" -> 1; "walk" -> 2; "bike" -> 3; else -> 0 }
-                android.net.Uri.parse("amapuri://route/plan/?sourceApplication=ASAgent&dname=$encoded&dev=0&t=$routeType")
+        val tool = AndroidTool(this)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                agent.state.collect { task ->
+                    if (task.phase == Phase.READY) agent.executePending(task.id, tool)
+                }
             }
         }
-        val intent = Intent(Intent.ACTION_VIEW, uri).setPackage("com.autonavi.minimap")
-        return try {
-            startActivity(intent)
-            AgentDebugLog.add(this, "本地高德POI搜索已启动")
-            "已在高德中打开${travelModeLabel(mode)}规划；请确认起点和目的地"
-        } catch (_: Exception) {
-            "没有找到高德地图，请先安装并登录高德"
-        }
-    }
-
-    private fun scheduleReminder(task: String, minutes: Long): Boolean {
-        val notificationPermissionMissing = android.os.Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        val id = (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
-        val intent = Intent(this, ReminderReceiver::class.java).putExtra("task", task).putExtra("notificationId", id)
-        val pending = PendingIntent.getBroadcast(this, id, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val alarm = getSystemService(AlarmManager::class.java)
-        alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + minutes * 60_000, pending)
-        AgentDebugLog.add(this, "提醒已登记：$minutes 分钟后触发；通知权限缺失=$notificationPermissionMissing")
-        if (notificationPermissionMissing) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2001)
-        return true
-    }
-
-    private fun setAlarm(request: AlarmRequest): String {
-        val intent = Intent(AlarmClock.ACTION_SET_ALARM)
-            .putExtra(AlarmClock.EXTRA_MESSAGE, request.label)
-        request.hour?.let { intent.putExtra(AlarmClock.EXTRA_HOUR, it) }
-        request.minute?.let { intent.putExtra(AlarmClock.EXTRA_MINUTES, it) }
-        request.days?.let { intent.putIntegerArrayListExtra(AlarmClock.EXTRA_DAYS, ArrayList(it)) }
-        if (request.hour != null) intent.putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-        return try {
-            startActivity(intent)
-            val time = request.hour?.let { "%02d:%02d".format(it, request.minute ?: 0) }
-            AgentDebugLog.add(this, "本地闹钟指令已交给系统时钟；时间=${time ?: "未指定"}；重复=${request.days?.joinToString() ?: "单次"}")
-            if (time == null) "已打开系统时钟，请选择闹钟时间" else "已请求系统时钟设置闹钟：$time${request.days?.let { "（重复）" }.orEmpty()}"
-        } catch (error: Exception) {
-            AgentDebugLog.add(this, "系统时钟不支持设置闹钟：${error.message}")
-            "无法打开系统时钟，请确认手机时钟应用可用"
-        }
-    }
-
-    private fun openApp(packageName: String): Boolean {
-        val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return false
-        startActivity(launch)
-        return true
+        setContent { ASAgentTheme { AssistantScreen(agent) } }
     }
 }
 
 @Composable
-private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (String, Long) -> Boolean, openWeChatRideCode: () -> String, openWeChatMessage: (String, String) -> String, searchAmapPoi: (String, String) -> String, setAlarm: (AlarmRequest) -> String) {
+private fun AssistantScreen(agent: AgentViewModel) {
+    val task by agent.state.collectAsStateWithLifecycle()
+    val benchmark by agent.benchmarkState.collectAsStateWithLifecycle()
+    val measuring by agent.measuringEmbedding.collectAsStateWithLifecycle()
+    val busy = task.busy || task.restored || benchmark.running || measuring
+    val inputBlocked = busy || task.planning
+    val utterance = task.input
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val configStore = remember { ModelConfigStore(context.applicationContext) }
@@ -182,20 +119,9 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
             configuredKey = ""
         }
     }
-    var utterance by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("就绪 · 语音识别结果仅用于当前任务") }
-    var pending by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var modelResult by remember { mutableStateOf("") }
-    var messageContact by remember { mutableStateOf("") }
-    var messageBody by remember { mutableStateOf("") }
-    var messagePreview by remember { mutableStateOf(false) }
-    var navigationDestination by remember { mutableStateOf("") }
-    var navigationMode by remember { mutableStateOf("drive") }
-    var autoSubmitRequest by remember { mutableStateOf<String?>(null) }
+    var manualInstruction by remember { mutableStateOf("") }
     var reminderTask by remember { mutableStateOf("") }
     var reminderMinutes by remember { mutableStateOf("10") }
-    var reminderStatus by remember { mutableStateOf("") }
     var localModelInstalled by remember { mutableStateOf(LocalModelRuntime.isInstalled(context)) }
     var localDownloadProgress by remember { mutableStateOf("") }
     var localDownloading by remember { mutableStateOf(false) }
@@ -226,107 +152,18 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    fun submitCloud(instruction: String) {
-        val config = runCatching { configStore.load(selectedProvider) }.getOrNull()
-        if (config == null || config.apiKey.isBlank()) {
-            status = "需要云端处理；请先在设置中配置 $selectedProvider API Key"
-            settingsPage = "models"
-            return
-        }
-        busy = true
-        status = "正在云端分析…"
-        modelResult = ""
-        Thread {
-            val answer = runCatching { askCloud(config, instruction) }.fold({ it }, { "请求失败：${it.message ?: "网络错误"}" })
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                val navDestination = parseNavigationAction(answer)
-                if (navDestination != null) {
-                    modelResult = "识别为${travelModeLabel(parseExplicitTravelMode(instruction) ?: parseNavigationMode(answer) ?: "drive")}导航：$navDestination"
-                    val mode = parseExplicitTravelMode(instruction) ?: parseNavigationMode(answer) ?: "drive"
-                    status = searchAmapPoi(navDestination, mode)
-                } else {
-                    modelResult = parseModelAnswer(answer)
-                    status = "云端已返回"
-                }
-                busy = false
-            }
-        }.start()
+    LaunchedEffect(task.id, task.phase) {
+        if (task.phase == Phase.CONFIG) settingsPage = "models"
     }
-    fun submitWithLocalFirst(instruction: String) {
-        if (!LocalModelRuntime.isInstalled(context)) {
-            submitCloud(instruction)
-            return
-        }
-        busy = true
-        status = "正在手机本地识别…"
-        modelResult = ""
-        scope.launch {
-            val localAnswer = runCatching { LocalModelRuntime.classify(context, instruction) }
-            val destination = localAnswer.getOrNull()?.let(::parseNavigationAction)
-            if (destination != null) {
-                val mode = parseExplicitTravelMode(instruction) ?: localAnswer.getOrNull()?.let(::parseNavigationMode) ?: "drive"
-                navigationDestination = destination
-                navigationMode = mode
-                modelResult = "本地模型识别为${travelModeLabel(mode)}导航：$destination"
-                status = searchAmapPoi(destination, mode)
-                AgentDebugLog.add(context, "本地 Qwen3-0.6B 识别导航：${travelModeLabel(mode)}")
-                busy = false
-                return@launch
-            }
-            val answer = localAnswer.getOrNull()
-            val parsedJson = answer?.let(::parseLocalActionObject)
-            if (parsedJson?.optString("action") == "answer" && parsedJson.optString("text").isNotBlank()) {
-                modelResult = parsedJson.optString("text")
-                status = "本地模型已处理；可点‘发送到云端’纠正"
-                AgentDebugLog.add(context, "本地 Qwen3-0.6B 已处理一般请求")
-                busy = false
-            } else {
-                AgentDebugLog.add(context, "本地模型未能稳定解析，改用云端：${localAnswer.exceptionOrNull()?.message ?: "JSON格式无效"}")
-                busy = false
-                submitCloud(instruction)
-            }
-        }
+    val handleSpeechText = rememberUpdatedState<(String?) -> Unit> { text ->
+        agent.submit(text, selectedProvider)
     }
-    LaunchedEffect(autoSubmitRequest) {
-        val request = autoSubmitRequest ?: return@LaunchedEffect
-        autoSubmitRequest = null
-        submitWithLocalFirst(request)
+    fun submitManualInstruction() {
+        val instruction = manualInstruction.trim()
+        if (instruction.isBlank() || inputBlocked) return
+        manualInstruction = ""
+        handleSpeechText.value(instruction)
     }
-    val handleSpeechText = rememberUpdatedState<(String?) -> Unit>({ text ->
-        if (!text.isNullOrBlank()) {
-            AgentDebugLog.startSession(context, text.trim())
-            utterance = text; pending = true; status = "请检查任务内容，再确认执行"
-            val parsed = parseWeChatMessage(text)
-            val parsedAlarm = parseAlarmRequest(text)
-            messagePreview = false
-            if (isRideCodeRequest(text)) {
-                pending = false
-                AgentDebugLog.add(context, "本地识别微信乘车码快捷指令；直接启动微信导航流程")
-                status = openWeChatRideCode()
-            } else if (parsed != null) {
-                messageContact = parsed.first
-                messageBody = parsed.second
-                pending = false
-                AgentDebugLog.add(context, "本地识别微信草稿指令；联系人=${parsed.first}，开始直接填入草稿")
-                status = openWeChatMessage(parsed.first, parsed.second)
-            } else if (parsedAlarm != null) {
-                pending = false
-                status = setAlarm(parsedAlarm)
-            }
-            navigationDestination = parseNavigationDestination(text).orEmpty()
-            navigationMode = parseTravelMode(text)
-            if (navigationDestination.isNotBlank()) {
-                if (LocalModelRuntime.isInstalled(context)) {
-                    AgentDebugLog.add(context, "导航指令交给本地 Qwen3 识别目的地和方式")
-                    autoSubmitRequest = text
-                } else {
-                    AgentDebugLog.add(context, "本地规则识别导航目的地，方式=${travelModeLabel(navigationMode)}")
-                    status = searchAmapPoi(navigationDestination, navigationMode)
-                }
-            } else if (parsed == null && parsedAlarm == null && !isRideCodeRequest(text)) autoSubmitRequest = text
-        }
-        else status = "没有识别到语音，请重试"
-    })
     val speechListener = remember(speechRecognizer) {
         object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) { speechStatus = "正在聆听…" }
@@ -359,7 +196,7 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
                         else -> "语音识别失败，请重试（$error）"
                     }
                     showSpeechDialog = false
-                    status = errorText
+                    agent.notice(errorText)
                 }
             }
             override fun onResults(results: Bundle?) {
@@ -395,7 +232,7 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
         val recognizer = speechRecognizer
         if (recognizer == null) {
             showSpeechDialog = false
-            status = "此设备没有可用的语音识别服务"
+            agent.notice("此设备没有可用的语音识别服务")
             return
         }
         try {
@@ -424,7 +261,7 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
         } catch (_: Exception) {
             speechRecording = false
             showSpeechDialog = false
-            status = "无法启动录音，请检查麦克风权限和语音识别服务"
+            agent.notice("无法启动录音，请检查麦克风权限和语音识别服务")
         }
     }
     fun cancelSpeechCapture() {
@@ -434,10 +271,10 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
         speechRecording = false
         speechLevel = 0f
         showSpeechDialog = false
-        status = "已取消语音输入"
+        agent.notice("已取消语音输入")
     }
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startSpeechRequested = true else status = "需要麦克风权限才能开始语音输入"
+        if (granted) startSpeechRequested = true else agent.notice("需要麦克风权限才能开始语音输入")
     }
     LaunchedEffect(startSpeechRequested) {
         if (startSpeechRequested) {
@@ -500,8 +337,9 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
         Column(Modifier.fillMaxSize().background(Page).windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp)) {
             PageHeader("已连接的应用", "‹ 设置", { settingsPage = "hub" })
             Text("点按打开应用", color = Muted, modifier = Modifier.padding(top = 5.dp, bottom = 12.dp))
+            if (task.intent is AgentIntent.OpenApp) Text(task.status, color = Muted)
             apps.forEach { (name, detail, pkg) ->
-                Card(onClick = { status = if (openApp(pkg)) "$name 已打开" else "未找到$name。请确认已安装。" }, colors = CardDefaults.cardColors(containerColor = Surface), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                Card(enabled = !inputBlocked, onClick = { agent.runShortcut(AgentIntent.OpenApp(name, pkg)) }, colors = CardDefaults.cardColors(containerColor = Surface), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) { Text(name, color = Ink, fontWeight = FontWeight.SemiBold); Text(detail, color = Muted, fontSize = 12.sp) }
                         Text("打开  ›", color = Green)
@@ -555,16 +393,36 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
                 Column(Modifier.fillMaxWidth().padding(14.dp)) {
                     OutlinedTextField(value = reminderTask, onValueChange = { reminderTask = it }, label = { Text("提醒内容") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     OutlinedTextField(value = reminderMinutes, onValueChange = { reminderMinutes = it.filter(Char::isDigit).take(4) }, label = { Text("多少分钟后") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true)
-                    Button(onClick = {
-                        val minutes = reminderMinutes.toLongOrNull()
-                        reminderStatus = when {
-                            reminderTask.isBlank() -> "请先填写提醒内容"
-                            minutes == null || minutes < 1 -> "时间至少为 1 分钟"
-                            scheduleReminder(reminderTask, minutes) -> "已设置：$minutes 分钟后提醒；请允许通知权限以显示提醒"
-                            else -> "设置失败，请重试"
-                        }
-                    }, colors = ButtonDefaults.buttonColors(containerColor = Green), modifier = Modifier.padding(top = 10.dp)) { Text("设置提醒", color = Color(0xFF00382D)) }
-                    if (reminderStatus.isNotBlank()) Text(reminderStatus, color = Green, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                    val minutes = reminderMinutes.toLongOrNull()
+                    Button(
+                        enabled = !inputBlocked && reminderTask.isNotBlank() && minutes != null && minutes > 0,
+                        onClick = { agent.runShortcut(AgentIntent.Reminder(reminderTask.trim(), minutes ?: return@Button)) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Green),
+                        modifier = Modifier.padding(top = 10.dp)
+                    ) { Text("设置提醒", color = Color(0xFF00382D)) }
+                    if (task.intent is AgentIntent.Reminder) Text(task.status, color = Green, fontSize = 12.sp)
+                }
+            }
+        }
+        return
+    }
+    if (settingsPage in setOf("memory", "evaluation", "feedback", "context", "trace")) {
+        Column(Modifier.fillMaxSize().background(Page).windowInsetsPadding(WindowInsets.safeDrawing)
+            .verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 8.dp)) {
+            PageHeader(when (settingsPage) {
+                "context" -> "情景感知"
+                "trace" -> "链路耗时"
+                "memory" -> "个性化记忆"
+                "feedback" -> "反馈与纠错"
+                else -> "Agent 评测"
+            }, "‹ 设置") { settingsPage = "hub" }
+            CompositionLocalProvider(LocalContentColor provides Ink) {
+                when (settingsPage) {
+                    "context" -> ContextSettings(agent.contextProvider)
+                    "trace" -> TraceSettings(agent.trace)
+                    "memory" -> MemorySettings(agent)
+                    "feedback" -> FeedbackSettings(agent)
+                    else -> EvaluationSettings(agent)
                 }
             }
         }
@@ -573,8 +431,20 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
     if (settingsPage == "hub") {
         Column(Modifier.fillMaxSize().background(Page).windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp)) {
             PageHeader("设置", "‹ 主页", { settingsPage = "" })
-            Text("模型、应用与提醒", color = Muted, modifier = Modifier.padding(top = 4.dp, bottom = 18.dp))
-            listOf(Triple("模型与 API", "厂商、模型和密钥", "models"), Triple("本地小模型", "Qwen3 0.6B · Q4 · 本地优先识别", "local-model"), Triple("可连接的应用", "微信、高德、网易邮箱、Gmail", "apps"), Triple("定时提醒", "管理提醒任务", "reminders")).forEach { (title, detail, page) ->
+            val adaptive by agent.adaptiveCloud.collectAsStateWithLifecycle()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("按需优先云端", color = Ink, modifier = Modifier.weight(1f))
+                Switch(checked = adaptive, onCheckedChange = agent::setAdaptiveCloud)
+            }
+            Text("开启后，在非计费网络或计费状态未知时，复杂请求或省电、高热时的一般请求会优先发送给已配置的云端模型。关闭后仍保留本地失败时的云端回退。",
+                color = Muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 16.dp))
+            listOf(
+                Triple("个性化记忆", "地点偏好、向量模型与功耗评测", "memory"),
+                Triple("情景感知", "网络、电量与可选粗略位置", "context"),
+                Triple("链路耗时", "P50、P95、阶段占比与慢任务", "trace"),
+                Triple("反馈与纠错", "管理反馈和个人评测样例", "feedback"),
+                Triple("Agent 评测", "任务统计与离线回放", "evaluation"),
+                Triple("模型与 API", "厂商、模型和密钥", "models"), Triple("本地小模型", "Qwen3 0.6B · Q4 · 本地优先识别", "local-model"), Triple("可连接的应用", "微信、高德、网易邮箱、Gmail", "apps"), Triple("定时提醒", "管理提醒任务", "reminders")).forEach { (title, detail, page) ->
                 Card(onClick = { settingsPage = page }, colors = CardDefaults.cardColors(containerColor = Surface), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                     Row(Modifier.fillMaxWidth().padding(17.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) { Text(title, color = Ink, fontWeight = FontWeight.SemiBold); Text(detail, color = Muted, fontSize = 12.sp) }
@@ -617,7 +487,7 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
         return
     }
     Box(Modifier.fillMaxSize().background(Page)) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 96.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 156.dp)) {
         Spacer(Modifier.height(50.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("个人助手", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -641,57 +511,137 @@ private fun AssistantScreen(openApp: (String) -> Boolean, scheduleReminder: (Str
                 Text(if (utterance.isBlank()) "例如：打开高德，搜索附近咖啡店" else utterance,
                     color = if (utterance.isBlank()) Color(0xFF9AA5A0) else Ink, fontSize = 17.sp,
                     modifier = Modifier.padding(top = 10.dp, bottom = 16.dp))
-                Text(status, color = Muted, fontSize = 12.sp)
+                Text(task.status, color = Muted, fontSize = 12.sp)
+                task.source?.takeUnless { busy }?.let {
+                    Text("解析来源 · ${it.label}", color = Green, fontSize = 12.sp)
+                }
             }
         }
-        if (pending) {
+        if (measuring) {
+            TextButton(onClick = { settingsPage = "memory" }) { Text("向量模型操作中，查看进度") }
+        }
+        if (benchmark.running) {
+            TextButton(onClick = { settingsPage = "evaluation" }) { Text("本地评测进行中，查看进度", color = Green) }
+        }
+        task.plan?.let { plan ->
+            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                Text("任务计划 · 第 ${plan.index + 1} / ${plan.steps.size} 步", color = Green)
+                plan.steps.forEachIndexed { index, step ->
+                    val done = index < plan.index || (!task.planning && index == plan.index)
+                    Text("${if (done) "✓" else index + 1}  $step",
+                        color = if (index == plan.index) Ink else Muted)
+                }
+                if (!busy && task.phase in setOf(Phase.PLAN, Phase.FAILED, Phase.CONFIG) &&
+                    !(task.intent is AgentIntent.Reminder && task.result is ToolResult.NeedsPermission)) {
+                    Button(onClick = agent::continuePlan) {
+                        Text(when {
+                            task.phase != Phase.PLAN -> "重试当前步骤"
+                            plan.index == 0 -> "开始第一步"
+                            else -> "继续第 ${plan.index + 1} 步"
+                        })
+                    }
+                }
+            }
+        }
+        if (task.restored) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                when (val saved = task.intent) {
+                    is AgentIntent.Navigate -> Text("${saved.destination} · ${saved.mode.label()}", color = Green)
+                    is AgentIntent.Reminder -> Text("${saved.minutes} 分钟后 · ${saved.task}", color = Green)
+                    else -> Unit
+                }
+                Row {
+                    if (task.phase == Phase.RECOVERED) {
+                        Button(enabled = !benchmark.running && !measuring, onClick = agent::resumeTask) {
+                            Text(if (task.intent == null) "重新解析并执行" else "确认继续")
+                        }
+                    }
+                    TextButton(onClick = agent::clearTask) { Text("关闭并清除", color = Muted) }
+                }
+            }
+        } else if (utterance.isNotBlank()) {
             Spacer(Modifier.height(12.dp))
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1B302A)), shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                    Text("待确认", color = Green, fontWeight = FontWeight.Bold)
-                    val localAction = messagePreview || isRideCodeRequest(utterance) || navigationDestination.isNotBlank()
-                    Text(if (localAction) "此操作由手机本地处理，不会把这条指令发给云端。" else "这条请求会发送给云端模型处理。请勿包含验证码、密码或不必要的个人信息。", color = Ink, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
-                    if (!localAction) Text("当前模型：$selectedProvider · $modelName", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
+                    when (val intent = task.intent) {
+                        is AgentIntent.PlaceChoices -> {
+                            intent.options.forEachIndexed { index, route ->
+                                OutlinedButton(enabled = !busy, onClick = { agent.choosePlace(route) }) {
+                                    Text("${intent.aliases[index]} · ${route.destination} · ${route.mode.label()}", color = Green)
+                                }
+                            }
+                            TextButton(enabled = !busy, onClick = { agent.choosePlace(intent.literal) }) {
+                                Text("按原地点搜索 · ${intent.literal.destination}", color = Green)
+                            }
+                        }
+                        is AgentIntent.Answer -> Text(intent.text, color = Ink)
+                        is AgentIntent.Navigate -> {
+                            Text("高德目的地：${intent.destination} · ${intent.mode.label()}", color = Green)
+                            if (task.plan == null) Button(enabled = !busy, onClick = agent::reopenMap) { Text("重新打开高德规划") }
+                        }
+                        is AgentIntent.Nearby -> Text("高德附近搜索：${intent.keyword}", color = Ink)
+                        is AgentIntent.Reminder -> {
+                            Text("${intent.minutes} 分钟后提醒我　${intent.task}", color = Ink)
+                            if (task.phase == Phase.CONFIRM || task.result is ToolResult.NeedsPermission) {
+                                Button(enabled = !busy, onClick = agent::confirmReminder) { Text("确认设置提醒") }
+                            }
+                        }
+                        else -> Unit
+                    }
+                    if (!busy && task.source != RouteSource.CONTEXT) FeedbackEditor(agent, task)
                     Row {
-                        if (!localAction) TextButton(enabled = !busy, onClick = { submitCloud(utterance) }) { Text(if (busy) "处理中…" else "重新提交云端", color = Green) }
-                        else TextButton(enabled = !busy, onClick = { submitCloud(utterance) }) { Text(if (busy) "处理中…" else "发送到云端", color = Green) }
-                        TextButton(enabled = !busy, onClick = { pending = false; utterance = ""; modelResult = ""; status = "已取消" }) { Text("取消", color = Muted) }
-                    }
-                    if (isRideCodeRequest(utterance)) {
-                        Button(onClick = { status = openWeChatRideCode() }, colors = ButtonDefaults.buttonColors(containerColor = Green), modifier = Modifier.fillMaxWidth()) {
-                            Text("打开微信乘车码", color = Color(0xFF00382D))
+                        if (task.source != RouteSource.CONTEXT && task.plan == null && task.intent !is AgentIntent.PlaceChoices && (task.intent !is AgentIntent.Action || task.intent is AgentIntent.Navigate)) {
+                            TextButton(enabled = !busy, onClick = { agent.submit(utterance, selectedProvider, cloudOnly = true) }) {
+                                Text("发送到云端（$selectedProvider）", color = Green)
+                            }
+                        }
+                        TextButton(onClick = agent::clearTask) {
+                            Text(when {
+                                task.planning -> "取消剩余步骤"
+                                task.busy || task.phase == Phase.CONFIRM -> "取消"
+                                else -> "关闭"
+                            }, color = Muted)
                         }
                     }
-                    if (messagePreview) {
-                        Spacer(Modifier.height(10.dp))
-                        Text("微信消息草稿 · 发送前请核对", color = Green, fontWeight = FontWeight.SemiBold)
-                        OutlinedTextField(value = messageContact, onValueChange = { messageContact = it }, label = { Text("联系人名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = messageBody, onValueChange = { messageBody = it }, label = { Text("消息内容") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-                        Button(onClick = { status = openWeChatMessage(messageContact.trim(), messageBody.trim()) }, enabled = messageContact.isNotBlank() && messageBody.isNotBlank(), colors = ButtonDefaults.buttonColors(containerColor = Green), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                            Text("打开微信并填入草稿", color = Color(0xFF00382D))
-                        }
-                        Text("App 只会填入草稿；请在微信中核对联系人和内容，再由你点击发送。", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
-                    }
-                    if (navigationDestination.isNotBlank()) {
-                        Text("高德目的地：$navigationDestination · ${travelModeLabel(navigationMode)}", color = Green, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
-                        Button(onClick = { status = searchAmapPoi(navigationDestination, navigationMode) }, colors = ButtonDefaults.buttonColors(containerColor = Green), modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                            Text("重新打开高德${travelModeLabel(navigationMode)}规划", color = Color(0xFF00382D))
-                        }
-                        Text("此操作在本机完成，不发送给云端；请在高德确认地点后开始导航。", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
-                    }
-                    if (modelResult.isNotBlank()) Text(modelResult, color = Ink, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                 }
             }
         }
         Spacer(Modifier.height(20.dp))
         Text("云端请求会自动提交；本地导航和微信草稿在手机执行", color = Muted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 18.dp))
     }
-    Button(onClick = {
-        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            startSpeechRequested = true
-        } else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
-    }, shape = RoundedCornerShape(18.dp), colors = ButtonDefaults.buttonColors(containerColor = Green), modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 22.dp, vertical = 10.dp).navigationBarsPadding().height(58.dp)) {
-        Text("🎙  开始说话", color = Color(0xFF00382D), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+    Column(
+        Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Page).imePadding().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = manualInstruction,
+                onValueChange = { manualInstruction = it },
+                placeholder = { Text("输入指令，例如：五分钟后叫我", color = Muted, fontSize = 13.sp) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { submitManualInstruction() }),
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(16.dp)
+            )
+            Button(
+                onClick = ::submitManualInstruction,
+                enabled = manualInstruction.isNotBlank() && !inputBlocked,
+                colors = ButtonDefaults.buttonColors(containerColor = Green),
+                modifier = Modifier.height(54.dp),
+                shape = RoundedCornerShape(16.dp)
+            ) { Text("执行", color = Color(0xFF00382D), fontWeight = FontWeight.SemiBold) }
+        }
+        OutlinedButton(
+            enabled = !inputBlocked,
+            onClick = {
+                if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    startSpeechRequested = true
+                } else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+            },
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth().height(46.dp)
+        ) { Text("🎙  开始说话", color = Green, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
     }
     if (showSpeechDialog) {
         Dialog(onDismissRequest = ::cancelSpeechCapture) {
@@ -757,138 +707,6 @@ private fun startAccessibilitySettings(context: android.content.Context) {
     context.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
-private fun isRideCodeRequest(text: String): Boolean {
-    val normalized = text.replace(" ", "").lowercase()
-    return normalized.contains("乘车码") && (normalized.contains("微信") || normalized.startsWith("打开"))
-}
-
-private fun parseWeChatMessage(text: String): Pair<String, String>? {
-    val normalized = text.trim()
-        .replace(Regex("^(?:请)?(?:打开|启动|进入)(?:一下)?微信[，,：:\\s]*"), "")
-        .replace(Regex("^(?:请)?(?:用|通过|在)微信[，,：:\\s]*"), "")
-    val match = Regex("^给(.+?)发(?:一句|一条|消息|微信)?(?:说)?[，,：:]?(.+)$").matchEntire(normalized) ?: return null
-    val contact = match.groupValues[1].trim().removeSuffix("发").trim()
-    val message = match.groupValues[2].trim().trimStart('：', ':', '，', ',')
-    return if (contact.isNotBlank() && message.isNotBlank()) contact to message else null
-}
-
-private data class AlarmRequest(
-    val hour: Int?,
-    val minute: Int?,
-    val days: List<Int>?,
-    val label: String = "ASAgent语音闹钟"
-)
-
-private fun parseAlarmRequest(text: String): AlarmRequest? {
-    val normalized = text.trim()
-    if (listOf("闹钟", "叫醒", "起床", "叫我").none(normalized::contains)) return null
-
-    val relativeMinutes = when {
-        normalized.contains("半小时后") || normalized.contains("半小时之后") -> 30
-        else -> {
-            val minutesMatch = Regex("([0-9零〇一二三四五六七八九十]{1,3})分钟(?:之后|后)").find(normalized)
-            val hoursMatch = Regex("([0-9零〇一二三四五六七八九十]{1,3})小时(?:之后|后)").find(normalized)
-            when {
-                minutesMatch != null -> (parseChineseNumber(minutesMatch.groupValues[1]) ?: return null).toLong()
-                hoursMatch != null -> (parseChineseNumber(hoursMatch.groupValues[1]) ?: return null).toLong() * 60
-                else -> null
-            }
-        }
-    }
-    if (relativeMinutes != null) {
-        val target = java.util.Calendar.getInstance().apply { add(java.util.Calendar.MINUTE, relativeMinutes.toInt()) }
-        return AlarmRequest(target.get(java.util.Calendar.HOUR_OF_DAY), target.get(java.util.Calendar.MINUTE), null)
-    }
-
-    val time = Regex("(?:([0-9]{1,2})[:：]([0-9]{1,2})|([0-9零〇一二三四五六七八九十]{1,3})点(?:(半)|([0-9零〇一二三四五六七八九十]{1,2})分?)?)")
-        .find(normalized)
-    val hour: Int?
-    val minute: Int?
-    if (time == null) {
-        hour = null
-        minute = null
-    } else if (time.groupValues[1].isNotEmpty()) {
-        hour = time.groupValues[1].toIntOrNull() ?: return null
-        minute = time.groupValues[2].toIntOrNull() ?: return null
-    } else {
-        hour = parseChineseNumber(time.groupValues[3]) ?: return null
-        minute = when {
-            time.groupValues[4] == "半" -> 30
-            time.groupValues[5].isNotEmpty() -> parseChineseNumber(time.groupValues[5]) ?: return null
-            else -> 0
-        }
-    }
-
-    val adjustedHour = if (hour == null) null else when {
-        (normalized.contains("下午") || normalized.contains("晚上") || normalized.contains("傍晚") || normalized.contains("夜里")) && hour in 1..11 -> hour + 12
-        normalized.contains("中午") && hour in 1..10 -> hour + 12
-        else -> hour
-    }
-    if (adjustedHour != null && adjustedHour !in 0..23) return null
-    if (minute != null && minute !in 0..59) return null
-
-    val days = when {
-        listOf("每天", "每日", "天天").any(normalized::contains) -> (java.util.Calendar.SUNDAY..java.util.Calendar.SATURDAY).toList()
-        listOf("工作日", "每个工作日").any(normalized::contains) -> listOf(
-            java.util.Calendar.MONDAY, java.util.Calendar.TUESDAY, java.util.Calendar.WEDNESDAY,
-            java.util.Calendar.THURSDAY, java.util.Calendar.FRIDAY
-        )
-        listOf("周末", "每个周末").any(normalized::contains) -> listOf(java.util.Calendar.SATURDAY, java.util.Calendar.SUNDAY)
-        else -> {
-            val dayMap = mapOf(
-                '一' to java.util.Calendar.MONDAY, '二' to java.util.Calendar.TUESDAY,
-                '三' to java.util.Calendar.WEDNESDAY, '四' to java.util.Calendar.THURSDAY,
-                '五' to java.util.Calendar.FRIDAY, '六' to java.util.Calendar.SATURDAY,
-                '日' to java.util.Calendar.SUNDAY, '天' to java.util.Calendar.SUNDAY
-            )
-            val found = Regex("(?:周|星期|礼拜)([一二三四五六日天])").findAll(normalized)
-                .mapNotNull { dayMap[it.groupValues[1].firstOrNull()] }.distinct().toList()
-            found.ifEmpty { null }
-        }
-    }
-    return AlarmRequest(adjustedHour, minute, days)
-}
-
-private fun parseChineseNumber(value: String): Int? {
-    value.toIntOrNull()?.let { return it }
-    val digits = mapOf('零' to 0, '〇' to 0, '一' to 1, '二' to 2, '三' to 3, '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9)
-    if (value == "十") return 10
-    if ('十' in value) {
-        val parts = value.split('十', limit = 2)
-        val tens = if (parts[0].isEmpty()) 1 else digits[parts[0].last()] ?: return null
-        val units = if (parts.size < 2 || parts[1].isEmpty()) 0 else digits[parts[1].first()] ?: return null
-        return tens * 10 + units
-    }
-    if (value.length == 1) return digits[value.first()]
-    return null
-}
-
-private fun parseNavigationDestination(text: String): String? {
-    val normalized = text.trim()
-    val directPrefixes = listOf("我现在想去", "我现在要去", "我要去", "我想去", "导航到", "带我导航到", "带我去", "开车去", "去")
-    val prefix = directPrefixes.firstOrNull { normalized.startsWith(it) }
-    val destination = if (prefix != null) normalized.removePrefix(prefix).trim() else {
-        Regex("(?:我现在)?(?:要)?去(.+?)(?:我应该(?:怎么走|如何走|走|怎么去|如何去)|我该(?:怎么走|如何走|走)|应该(?:怎么走|如何走|走|怎么去)|(?:我)?应该(?:坐|搭|乘|做)?(?:哪路|几路)?公交.*|(?:坐|搭|乘)?(?:哪路|几路)?公交.*|怎么走|怎么去|怎么过去|导航到那里|路线怎么走)?[。！？!?]*$")
-            .find(normalized)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-    }
-    return cleanDestination(destination).takeIf { it.isNotBlank() }
-}
-
-private fun parseTravelMode(text: String): String {
-    return parseExplicitTravelMode(text) ?: "drive"
-}
-
-private fun parseExplicitTravelMode(text: String): String? {
-    val value = text.lowercase()
-    return when {
-        listOf("公交", "地铁", "公交车", "公共交通", "坐车").any(value::contains) -> "transit"
-        listOf("骑行", "骑车", "自行车").any(value::contains) -> "bike"
-        listOf("步行", "走路", "徒步").any(value::contains) -> "walk"
-        listOf("驾车", "开车", "自驾").any(value::contains) -> "drive"
-        else -> null
-    }
-}
-
 @Composable
 private fun PageHeader(title: String, backLabel: String, onBack: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -899,75 +717,4 @@ private fun PageHeader(title: String, backLabel: String, onBack: () -> Unit) {
         ) { Text(backLabel, color = Green, fontSize = 16.sp) }
         Text(title, color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 8.dp))
     }
-}
-
-private fun travelModeLabel(mode: String): String = when (mode) {
-    "transit" -> "公交/地铁"
-    "walk" -> "步行"
-    "bike" -> "骑行"
-    else -> "驾车"
-}
-
-private fun parseNavigationMode(raw: String): String? = runCatching {
-    val start = raw.indexOf('{')
-    val end = raw.lastIndexOf('}')
-    if (start < 0 || end <= start) null else {
-        when (org.json.JSONObject(raw.substring(start, end + 1)).optString("mode")) {
-            "transit", "walk", "bike", "drive" -> org.json.JSONObject(raw.substring(start, end + 1)).optString("mode")
-            else -> null
-        }
-    }
-}.getOrNull()
-
-private fun parseNavigationAction(raw: String): String? {
-    return runCatching {
-        val start = raw.indexOf('{')
-        val end = raw.lastIndexOf('}')
-        if (start < 0 || end <= start) null
-        else {
-            val action = org.json.JSONObject(raw.substring(start, end + 1))
-            if (action.optString("action") == "navigate") cleanDestination(action.optString("destination")).takeIf { it.isNotBlank() } else null
-        }
-    }.getOrNull()
-}
-
-private fun parseLocalActionObject(raw: String): JSONObject? = runCatching {
-    val start = raw.indexOf('{')
-    val end = raw.lastIndexOf('}')
-    if (start < 0 || end <= start) null else JSONObject(raw.substring(start, end + 1))
-}.getOrNull()
-
-private fun cleanDestination(destination: String): String = destination.trim().replace(
-    Regex("(?:我应该(?:怎么走|如何走|走|怎么去|如何去|怎么坐(?:地铁|公交车?|公共交通))|我该(?:怎么走|如何走|走|怎么坐(?:地铁|公交车?))|应该(?:怎么走|如何走|走|怎么去|怎么坐(?:地铁|公交车?|公共交通))|(?:坐|乘|搭)?(?:地铁|公交车?|公共交通)(?:怎么走|路线|怎么去)?|怎么走|怎么去|怎么过去|路线怎么走)[。！？!?]*$"), ""
-).trim().trimEnd('。', '！', '!', '?', '？')
-
-private fun parseModelAnswer(raw: String): String = runCatching {
-    val start = raw.indexOf('{')
-    val end = raw.lastIndexOf('}')
-    if (start >= 0 && end > start) {
-        val json = org.json.JSONObject(raw.substring(start, end + 1))
-        if (json.optString("action") == "answer") json.optString("text").ifBlank { raw } else raw
-    } else raw
-}.getOrDefault(raw)
-
-private fun askCloud(config: ModelConfig, instruction: String): String {
-    val connection = URL(config.endpoint).openConnection() as HttpURLConnection
-    connection.requestMethod = "POST"
-    connection.connectTimeout = 15_000
-    connection.readTimeout = 30_000
-    connection.doOutput = true
-    connection.setRequestProperty("Authorization", "Bearer ${config.apiKey}")
-    connection.setRequestProperty("Content-Type", "application/json")
-    val body = JSONObject().put("model", config.model)
-        .put("messages", org.json.JSONArray()
-            .put(JSONObject().put("role", "system").put("content", "你是 AS 手机助手的意图分析器。只输出单个 JSON 对象，不要 Markdown 或额外文字。用户明确想去某个地点、问怎么走或要求导航时，输出 {\"action\":\"navigate\",\"destination\":\"地点名称\",\"mode\":\"drive|transit|walk|bike\"}，destination 只保留地点名，去掉‘我现在要去’‘我应该走’‘我应该怎么走’‘我应该怎么坐地铁’等口语措辞。出行方式明确说公交或地铁时 mode=transit，说步行时 mode=walk，说骑行/自行车时 mode=bike；其他情况默认 mode=drive。其他请求输出 {\"action\":\"answer\",\"text\":\"简短中文回答\"}。客户端收到 navigate 后会自动打开高德并按指定方式规划；地图中的同名地点由用户确认。微信消息草稿仍需用户核对并手动发送。"))
-            .put(JSONObject().put("role", "user").put("content", instruction)))
-        .put("stream", false).toString()
-    connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-    val stream = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
-    val response = stream.bufferedReader().use { it.readText() }
-    if (connection.responseCode !in 200..299) throw IllegalStateException("HTTP ${connection.responseCode}: $response")
-    val json = JSONObject(response)
-    return json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
-        ?.takeIf { it.isNotBlank() } ?: "模型没有返回文本"
 }

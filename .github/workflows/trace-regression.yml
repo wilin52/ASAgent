@@ -1,0 +1,69 @@
+name: Android Trace regression
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trace-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  trace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve the pinned Android bridge
+        id: bridge
+        run: echo "sha=$(git rev-parse HEAD:third_party/llama.cpp)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: ${{ steps.bridge.outputs.sha }}
+          path: third_party/llama.cpp
+          persist-credentials: false
+          sparse-checkout: examples/llama.android/lib
+      - name: Apply project JNI and Kotlin changes
+        run: |
+          git -C third_party/llama.cpp apply --check ../../docs/llama-android-threads.patch
+          git -C third_party/llama.cpp apply ../../docs/llama-android-threads.patch
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare Android SDK and KVM
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdkmanager "platforms;android-37.0" "platform-tools" "emulator" "system-images;android-36;google_apis;x86_64"
+          echo no | avdmanager create avd -n trace -k "system-images;android-36;google_apis;x86_64" --force
+      - name: Unit tests and isolated build
+        run: ./gradlew -PisolatedBench -PtraceOnly :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Run the 60-task Trace suite
+        timeout-minutes: 12
+        run: |
+          mkdir -p build/reports/trace
+          export ANDROID_SERIAL=emulator-5554
+          "$ANDROID_HOME/emulator/emulator" -avd trace -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -accel on >build/reports/trace/emulator.log 2>&1 &
+          trap 'adb -s "$ANDROID_SERIAL" emu kill || true' EXIT
+          timeout 300 bash -c 'until adb -s "$ANDROID_SERIAL" shell getprop sys.boot_completed 2>/dev/null | grep -q "^1"; do sleep 3; done'
+          adb shell input keyevent 82
+          python3 scripts/trace_regression.py --trace-only
+      - name: Publish regression diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-trace-${{ github.run_attempt }}
+          path: |
+            build/reports/trace/
+            app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 14

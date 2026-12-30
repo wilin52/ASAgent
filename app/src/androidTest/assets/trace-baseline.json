@@ -1,0 +1,12 @@
+{
+  "scenario": "phase9-arm64-emulator-time-ridecode-20",
+  "tolerance": 0.5,
+  "metricsUs": {
+    "elapsedP95": 85549,
+    "processingP95": 20564,
+    "processingP50": 17369,
+    "snapshotP95": 2091,
+    "dispatchP95": 5561,
+    "contextP95": 4249
+  }
+}

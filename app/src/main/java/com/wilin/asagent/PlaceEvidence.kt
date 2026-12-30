@@ -1,0 +1,73 @@
+package com.wilin.asagent
+
+/** Domain evidence is useful only when supported by the embedding model. */
+internal object PlaceEvidence {
+    private val cues = mapOf(
+        "公司" to "办公|上班|工作单位|打卡",
+        "父母家" to "父母|双亲|爸.*妈|妈.*爸",
+        "家" to "自家|居住|自己住|平时住|回住处",
+        "学校" to "上学|放学|上课|校园|读书",
+        "健身房" to "健身|力量训练|练力量|举铁|撸铁|哑铃|有氧",
+        "医院" to "看病|就医|就诊|挂号(?!信)|门诊|急诊|坐诊",
+        "地铁站" to "地铁|地下铁|轨道交通",
+        "停车场" to "停车|停放.*车|车.*停放|车库",
+        "图书馆" to "借书|还书|归还图书|借阅|阅览|自习",
+        "机场" to "航站楼|飞机|航班|登机|民航",
+        "高铁站" to "高铁|动车|铁路客运",
+        "超市" to "日用品|生鲜|采购食材|生活卖场",
+        "银行" to "存款|取钱|取款|办.*银行卡",
+        "电影院" to "看电影|放映|影城|看大片",
+        "药店" to "买.*药|配药|药房",
+        "加油站" to "加油|汽油|燃油",
+        "邮局" to "寄信|邮票|明信片|挂号信",
+        "游泳馆" to "泳池|游泳|蛙泳|自由泳",
+        "酒店" to "住宿|宾馆|旅馆|入住",
+        "公园" to "公园|绿地|散步|遛弯"
+    ).mapValues { Regex(it.value) }
+
+    // A facility inside or near a place is often a different destination.
+    private val otherPoi = Regex("用品|器材|器械|专卖|售票|博物馆|宠物|大巴|共享|公交|维修|服务中心|自助机|周边|旁边|附近|对面|门口的")
+
+    fun conflict(query: String, alias: String, destination: String): Boolean {
+        if (query == alias || query == destination || alias !in cues) return false
+        return otherPoi.containsMatchIn(query) &&
+            (query.contains(alias) || cues.getValue(alias).containsMatchIn(query)) &&
+            !otherPoi.containsMatchIn(destination)
+    }
+
+    fun fuse(query: String, names: Map<String, Double>, raw: Map<String, Double>): Map<String, Double> {
+        if (query.length <= 3 || otherPoi.containsMatchIn(query)) return names
+        val category = cues.entries.firstOrNull { it.value.containsMatchIn(query) }?.key ?: return names
+        val similarity = raw[category] ?: return names
+        if (similarity < 0.45) return names
+        val boost = 0.65 + 0.25 * similarity
+        return names + (category to maxOf(names.getValue(category), boost))
+    }
+
+    private val descriptive = Regex("的|平时|经常|常去|哪里|地方|帮我|想要|可以|乘坐|办理|参加|参观|训练|服务|体验|做个|给.{1,6}[做打]|带.{1,5}去")
+
+    // Semantic rescue does not use the category vocabulary. Compare different destinations,
+    // not alias and name of the same destination. Never promote an ambiguous neighbour.
+    fun rescue(
+        query: String, places: Map<String, String>, scores: Map<String, Double>,
+        raw: Map<String, Double>, calibrated: Double
+    ): Map<String, Double> {
+        if (query.length <= 3 || !descriptive.containsMatchIn(query) || otherPoi.containsMatchIn(query) || scores.values.any { it >= 0.65 }) return scores
+        val candidates = places.entries.mapNotNull { (alias, destination) ->
+            val a = raw[alias] ?: return@mapNotNull null
+            val b = raw[destination] ?: return@mapNotNull null
+            Triple(destination, if (a >= b) alias else destination, maxOf(a, b))
+        }.sortedByDescending { it.third }.distinctBy { it.first }
+        if (candidates.size < 2) return scores
+        val (destination, winner, best) = candidates.first()
+        if (places.any { (alias, name) -> name == destination && alias in cues }) return scores
+        val margin = best - candidates[1].third
+        val agreement = places.any { (alias, name) ->
+            name == destination && alias != name &&
+                minOf(raw[alias] ?: -1.0, raw[name] ?: -1.0) >= 0.50
+        }
+        val floor = maxOf(0.55, calibrated - 0.16)
+        if (best < floor || margin < (if (agreement) 0.045 else 0.09)) return scores
+        return scores + (winner to (0.65 + (best - floor) * 0.25))
+    }
+}

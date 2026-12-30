@@ -1,0 +1,125 @@
+diff --git a/examples/llama.android/lib/src/main/cpp/ai_chat.cpp b/examples/llama.android/lib/src/main/cpp/ai_chat.cpp
+index 7e5ffb9..994555c 100644
+--- a/examples/llama.android/lib/src/main/cpp/ai_chat.cpp
++++ b/examples/llama.android/lib/src/main/cpp/ai_chat.cpp
+@@ -4,6 +4,7 @@
+ #include <cmath>
+ #include <string>
+ #include <mutex>
++#include <memory>
+ #include <unistd.h>
+ #include <sampling.h>
+ 
+@@ -144,6 +145,14 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_prepare(JNIEnv * /*env*/, jobje
+     return 0;
+ }
+ 
++extern "C"
++JNIEXPORT void JNICALL
++Java_com_arm_aichat_internal_InferenceEngineImpl_configureThreads(JNIEnv *, jobject, jint count) {
++    if (g_context && count > 0 && count <= N_THREADS_MAX) {
++        llama_set_n_threads(g_context, count, count);
++    }
++}
++
+ static std::string get_backend() {
+     std::vector<std::string> backends;
+     for (size_t i = 0; i < ggml_backend_reg_count(); i++) {
+@@ -585,3 +594,55 @@ JNIEXPORT void JNICALL
+ Java_com_arm_aichat_internal_InferenceEngineImpl_shutdown(JNIEnv *, jobject /*unused*/) {
+     llama_backend_free();
+ }
++
++// Independent model and context. Never mutate the chat KV cache.
++extern "C" JNIEXPORT jfloatArray JNICALL
++Java_com_arm_aichat_internal_InferenceEngineImpl_embedNative(
++        JNIEnv * env, jobject, jstring path, jobjectArray texts, jint threads) {
++    if (threads < 1 || threads > 2) return nullptr;
++    try {
++        const char * file = env->GetStringUTFChars(path, nullptr);
++        if (!file) return nullptr;
++        auto raw = llama_model_load_from_file(file, llama_model_default_params());
++        env->ReleaseStringUTFChars(path, file);
++        std::unique_ptr<llama_model, decltype(&llama_model_free)> model(raw, llama_model_free);
++        if (!raw) return nullptr;
++        const int dim = llama_model_n_embd_out(raw);
++        const int count = env->GetArrayLength(texts);
++        if (dim < 1 || dim > 8192 || count < 1 || count > 256) return nullptr;
++        auto params = llama_context_default_params();
++        params.embeddings = true;
++        params.n_ctx = params.n_batch = params.n_ubatch = 256;
++        params.n_threads = params.n_threads_batch = threads;
++        std::unique_ptr<llama_context, decltype(&llama_free)> ctx(
++                llama_init_from_model(raw, params), llama_free);
++        if (!ctx) return nullptr;
++        auto pool = llama_pooling_type(ctx.get());
++        if (pool != LLAMA_POOLING_TYPE_MEAN && pool != LLAMA_POOLING_TYPE_CLS &&
++            pool != LLAMA_POOLING_TYPE_LAST) return nullptr;
++        auto result = env->NewFloatArray(count * dim);
++        if (!result) return nullptr;
++        for (int i = 0; i < count; ++i) {
++            auto item = static_cast<jstring>(env->GetObjectArrayElement(texts, i));
++            if (!item) return nullptr;
++            auto chars = env->GetStringUTFChars(item, nullptr);
++            if (!chars) return nullptr;
++            std::string text(chars);
++            env->ReleaseStringUTFChars(item, chars);
++            env->DeleteLocalRef(item);
++            auto tokens = common_tokenize(ctx.get(), text, true, false);
++            if (tokens.empty() || tokens.size() > params.n_ctx) return nullptr;
++            if (auto mem = llama_get_memory(ctx.get())) llama_memory_clear(mem, true);
++            common_batch batch(ctx.get());
++            for (size_t j = 0; j < tokens.size(); ++j) batch.add(tokens[j], j, 0, true);
++            if (llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) return nullptr;
++            auto vector = llama_get_embeddings_seq(ctx.get(), 0);
++            if (!vector) return nullptr;
++            env->SetFloatArrayRegion(result, i * dim, dim, vector);
++            if (env->ExceptionCheck()) return nullptr;
++        }
++        return result;
++    } catch (const std::exception &) {
++        return nullptr;
++    }
++}
+diff --git a/examples/llama.android/lib/src/main/java/com/arm/aichat/InferenceEngine.kt b/examples/llama.android/lib/src/main/java/com/arm/aichat/InferenceEngine.kt
+index 20ce7ae..8a978db 100644
+--- a/examples/llama.android/lib/src/main/java/com/arm/aichat/InferenceEngine.kt
++++ b/examples/llama.android/lib/src/main/java/com/arm/aichat/InferenceEngine.kt
+@@ -20,6 +20,11 @@ interface InferenceEngine {
+      */
+     suspend fun loadModel(pathToModel: String)
+ 
++    /** Adjust prompt and generation worker counts between requests. */
++    suspend fun setThreadCount(count: Int)
++
++    suspend fun embed(path: String, texts: Array<String>, threads: Int): FloatArray
++
+     /**
+      * Sends a system prompt to the loaded model
+      */
+diff --git a/examples/llama.android/lib/src/main/java/com/arm/aichat/internal/InferenceEngineImpl.kt b/examples/llama.android/lib/src/main/java/com/arm/aichat/internal/InferenceEngineImpl.kt
+index 03eea8a..87f6d61 100644
+--- a/examples/llama.android/lib/src/main/java/com/arm/aichat/internal/InferenceEngineImpl.kt
++++ b/examples/llama.android/lib/src/main/java/com/arm/aichat/internal/InferenceEngineImpl.kt
+@@ -91,6 +91,21 @@ internal class InferenceEngineImpl private constructor(
+     @FastNative
+     private external fun prepare(): Int
+ 
++    private external fun configureThreads(count: Int)
++
++    private external fun embedNative(path: String, texts: Array<String>, threads: Int): FloatArray?
++
++    override suspend fun embed(path: String, texts: Array<String>, threads: Int) = withContext(llamaDispatcher) {
++        require(threads in 1..2)
++        requireNotNull(embedNative(path, texts, threads))
++    }
++
++    override suspend fun setThreadCount(count: Int) = withContext(llamaDispatcher) {
++        check(_state.value is InferenceEngine.State.ModelReady)
++        require(count in 1..4)
++        configureThreads(count)
++    }
++
+     @FastNative
+     private external fun systemInfo(): String
+ 

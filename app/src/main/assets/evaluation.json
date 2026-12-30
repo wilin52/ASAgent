@@ -1,0 +1,76 @@
+{
+  "version": "intent-v1",
+  "cases": [
+    {
+      "id": "nav-1",
+      "input": "去兴东地铁站怎么坐公交",
+      "expected": {
+        "action": "navigate",
+        "destination": "兴东地铁站",
+        "mode": "transit"
+      }
+    },
+    {
+      "id": "nav-2",
+      "input": "去兴东地铁站应该怎么走",
+      "expected": {
+        "action": "navigate",
+        "destination": "兴东地铁站",
+        "mode": "drive"
+      }
+    },
+    {
+      "id": "nav-3",
+      "input": "步行去深圳北站",
+      "expected": {
+        "action": "navigate",
+        "destination": "深圳北站",
+        "mode": "walk"
+      }
+    },
+    {
+      "id": "nav-4",
+      "input": "骑车去莲花山公园",
+      "expected": {
+        "action": "navigate",
+        "destination": "莲花山公园",
+        "mode": "bike"
+      }
+    },
+    {
+      "id": "nav-5",
+      "input": "开车去深圳湾公园",
+      "expected": {
+        "action": "navigate",
+        "destination": "深圳湾公园",
+        "mode": "drive"
+      }
+    },
+    {
+      "id": "remind-1",
+      "input": "十分钟后提醒我喝水",
+      "expected": {
+        "action": "reminder",
+        "task": "喝水",
+        "minutes": 10
+      }
+    },
+    {
+      "id": "remind-2",
+      "input": "半小时后提醒我开会",
+      "expected": {
+        "action": "reminder",
+        "task": "开会",
+        "minutes": 30
+      }
+    },
+    {
+      "id": "answer-1",
+      "input": "你好",
+      "expected": {
+        "action": "answer",
+        "text": "任意非空回答"
+      }
+    }
+  ]
+}

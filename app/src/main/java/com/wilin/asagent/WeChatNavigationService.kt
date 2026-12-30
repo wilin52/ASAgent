@@ -20,6 +20,14 @@ class WeChatNavigationService : AccessibilityService() {
             AgentDebugLog.add(this, "无活动窗口节点；事件=${event?.eventType ?: -1}")
             return
         }
+        if (root.packageName?.toString() != WECHAT_PACKAGE) {
+            val now = System.currentTimeMillis()
+            if (now - prefs.getLong(KEY_LAST_FOREIGN_WINDOW_LOG, 0L) > 3_000L) {
+                AgentDebugLog.add(this, "等待微信窗口；当前活动窗口=${root.packageName ?: "unknown"}")
+                prefs.edit().putLong(KEY_LAST_FOREIGN_WINDOW_LOG, now).apply()
+            }
+            return
+        }
         val phase = prefs.getInt(KEY_PHASE, 0)
         if (prefs.getInt("logged_phase", -1) != phase) {
             AgentDebugLog.add(this, "导航进入阶段 $phase，窗口=${event?.packageName ?: "unknown"}，事件=${event?.eventType ?: -1}")
@@ -208,13 +216,16 @@ class WeChatNavigationService : AccessibilityService() {
 
     private fun returnToWeChatHome(prefs: android.content.SharedPreferences) {
         val count = prefs.getInt(KEY_BACK_COUNT, 0)
-        if (count >= 5) {
-            AgentDebugLog.add(this, "阶段0：已尝试返回微信主界面 5 次；停止自动返回，等待用户操作")
+        if (count >= MAX_HOME_BACKS) {
+            AgentDebugLog.add(this, "阶段0：已尝试返回微信主界面 $MAX_HOME_BACKS 次；停止自动返回，等待用户操作")
             return
         }
+        val now = System.currentTimeMillis()
+        val lastBackAt = prefs.getLong(KEY_LAST_BACK_AT, 0L)
+        if (now - lastBackAt < HOME_BACK_INTERVAL_MS) return
         if (performGlobalAction(GLOBAL_ACTION_BACK)) {
-            prefs.edit().putInt(KEY_BACK_COUNT, count + 1).apply()
-            AgentDebugLog.add(this, "阶段0：当前不在微信主界面，执行返回 ${count + 1}/5")
+            prefs.edit().putInt(KEY_BACK_COUNT, count + 1).putLong(KEY_LAST_BACK_AT, now).apply()
+            AgentDebugLog.add(this, "阶段0：当前不在微信主界面，执行返回 ${count + 1}/$MAX_HOME_BACKS")
         } else AgentDebugLog.add(this, "阶段0：系统拒绝返回操作")
     }
 
@@ -226,6 +237,11 @@ class WeChatNavigationService : AccessibilityService() {
         const val KEY_CONTACT = "contact"
         const val KEY_MESSAGE = "message"
         const val KEY_BACK_COUNT = "home_back_count"
+        private const val KEY_LAST_BACK_AT = "last_home_back_at"
+        private const val KEY_LAST_FOREIGN_WINDOW_LOG = "last_foreign_window_log"
+        private const val MAX_HOME_BACKS = 3
+        private const val HOME_BACK_INTERVAL_MS = 800L
+        private const val WECHAT_PACKAGE = "com.tencent.mm"
 
         fun accessibilityEnabled(context: android.content.Context): Boolean {
             val expected = android.content.ComponentName(context, WeChatNavigationService::class.java)
