@@ -28,6 +28,24 @@ internal object PlaceEvidence {
     // A facility inside or near a place is often a different destination.
     private val otherPoi = Regex("用品|器材|器械|专卖|售票|博物馆|宠物|大巴|共享|公交|维修|服务中心|自助机|周边|旁边|附近|对面|门口的")
 
+    // A named business, competing facility or adjacent shop should not inherit the
+    // category of the nearest remembered place just because a few characters match.
+    private val business = Regex("用品|器材|器械|专卖|零售|维修|配件|销售|批发|商城|设备|售票|报名")
+    private val facility = Regex("(中心|大厅|车站|货运站|市场|学校|学院|医院|诊所|场|馆|局|所|站|店|院|厅|厂|室|园|城)$")
+    private val generic = "的去在和了想我这家店场馆中心地方区域位置门点里那楼市区路室站所厅做买给打"
+    private val retail = Regex("买|卖|购买|选购|喝|吃|订购")
+    private val activity = Regex("参加|上课|训练|演出|展览|表演|欣赏|听|参观|观看|学习|考试|办理")
+
+    fun incompatible(query: String, alias: String, destination: String): Boolean {
+        if (query == alias || query == destination || query in alias || query in destination) return false
+        val label = alias + destination
+        if (business.containsMatchIn(query) && !business.containsMatchIn(label)) return true
+        val shared = query.any { it !in generic && it in label }
+        if (shared) return false
+        if (retail.containsMatchIn(query) && activity.containsMatchIn(label)) return true
+        return facility.containsMatchIn(query) && !descriptive.containsMatchIn(query)
+    }
+
     fun conflict(query: String, alias: String, destination: String): Boolean {
         if (query == alias || query == destination || alias !in cues) return false
         return otherPoi.containsMatchIn(query) &&
@@ -50,7 +68,7 @@ internal object PlaceEvidence {
     // not alias and name of the same destination. Never promote an ambiguous neighbour.
     fun rescue(
         query: String, places: Map<String, String>, scores: Map<String, Double>,
-        raw: Map<String, Double>, calibrated: Double
+        raw: Map<String, Double>, calibrated: Double, strict: Boolean = true
     ): Map<String, Double> {
         if (query.length <= 3 || !descriptive.containsMatchIn(query) || otherPoi.containsMatchIn(query) || scores.values.any { it >= 0.65 }) return scores
         val candidates = places.entries.mapNotNull { (alias, destination) ->
@@ -65,6 +83,13 @@ internal object PlaceEvidence {
         val agreement = places.any { (alias, name) ->
             name == destination && alias != name &&
                 minOf(raw[alias] ?: -1.0, raw[name] ?: -1.0) >= 0.50
+        }
+        if (strict) {
+            val winnerNames = places.filterValues { it == destination }.keys
+            if (winnerNames.all { incompatible(query, it, destination) }) return scores
+            val overlap = query.any { c -> c !in generic && (c in destination || winnerNames.any { c in it }) }
+            if (!overlap && (!agreement || margin < 0.075)) return scores
+            if (!overlap && retail.containsMatchIn(query) && best < 0.70) return scores
         }
         val floor = maxOf(0.55, calibrated - 0.16)
         if (best < floor || margin < (if (agreement) 0.045 else 0.09)) return scores

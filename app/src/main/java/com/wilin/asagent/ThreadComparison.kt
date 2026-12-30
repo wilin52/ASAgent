@@ -1,0 +1,66 @@
+package com.wilin.asagent
+
+import android.content.Context
+import kotlinx.coroutines.delay
+
+internal object ThreadComparison {
+    // Rotate all three conditions across the three positions.
+    fun order(index: Int) = when (index % 3) {
+        0 -> listOf(0, 2, 1)
+        1 -> listOf(1, 0, 2)
+        else -> listOf(2, 1, 0)
+    }
+
+    fun summarize(rounds: List<Map<Int, PowerWindow>>): String {
+        val pairs = rounds.mapNotNull { row ->
+            val idle = row.getValue(0)
+            val one = PowerPair(idle, row.getValue(1))
+            val two = PowerPair(idle, row.getValue(2))
+            if (one.perBatchMj == null || two.perBatchMj == null) null else one to two
+        }
+        return buildString {
+            append("有效三窗对照 ${pairs.size}/${rounds.size} · 整机估计，反向积分置信度低")
+            if (pairs.size < 2) {
+                append("\n有效轮次不足，不判断节能效果")
+                return@buildString
+            }
+            for (threads in 1..2) {
+                val group = pairs.map { if (threads == 1) it.first else it.second }
+                val delta = PowerComparison.median(group.map { it.deltaMw!! })
+                val cost = PowerComparison.median(group.map { it.perBatchMj!! })
+                val latency = PowerComparison.median(group.map { it.loaded.durationMs.toDouble() / it.loaded.batches })
+                append("\n${threads} 线程 · 增量 %.1f mW · %.1f mJ/批 · %.1f ms/批".format(delta, cost, latency))
+            }
+            val savings = pairs.mapNotNull { (one, two) ->
+                val base = two.perBatchMj!!
+                val optimized = one.perBatchMj!!
+                if (base <= 0 || optimized <= 0) null else 100 * (base - optimized) / base
+            }
+            if (savings.size == pairs.size) {
+                append("\n单线程相对双线程每批节能率中位数 %.1f%%，负值表示增加".format(PowerComparison.median(savings)))
+            }
+        }
+    }
+
+    suspend fun run(app: Context, rounds: Int, record: (List<BatteryPoint>) -> Unit,
+                    progress: (String) -> Unit, infer: suspend (Int) -> Unit): String {
+        require(rounds == 3)
+        val meter = PowerMeasurement(app)
+        val details = mutableListOf<String>()
+        val results = List(rounds) { i ->
+            order(i).associateWith { threads ->
+                val label = "第${i + 1}轮 " + if (threads == 0) "空闲" else "$threads 线程"
+                progress("$label · 请保持前台与断电状态")
+                delay(1000)
+                val window = if (threads == 0) meter.window(record) else meter.window(record) {
+                    val policy = PowerOptimizer.policy(app)
+                    check(!policy.hot && !policy.lowMemory) { "高热或内存紧张，停止测试" }
+                    infer(threads)
+                }
+                details += "$label · ${window.details}"
+                window
+            }
+        }
+        return summarize(results) + "\n" + details.joinToString("\n")
+    }
+}
