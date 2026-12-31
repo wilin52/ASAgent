@@ -30,6 +30,7 @@ internal object PlaceEvidence {
 
     // A named business, competing facility or adjacent shop should not inherit the
     // category of the nearest remembered place just because a few characters match.
+    private val adjacent = Regex("(旁边|附近|对面|隔壁|门口|周边)的?.+")
     private val business = Regex("用品|器材|器械|专卖|零售|维修|配件|销售|批发|商城|设备|售票|报名")
     private val facility = Regex("(中心|大厅|车站|货运站|市场|学校|学院|医院|诊所|场|馆|局|所|站|店|院|厅|厂|室|园|城)$")
     private val generic = "的去在和了想我这家店场馆中心地方区域位置门点里那楼市区路室站所厅做买给打"
@@ -38,6 +39,9 @@ internal object PlaceEvidence {
 
     fun incompatible(query: String, alias: String, destination: String): Boolean {
         if (query == alias || query == destination || query in alias || query in destination) return false
+        val landmark = adjacent.find(query)?.let { query.substring(0, it.range.first) }
+        if (landmark != null && !adjacent.containsMatchIn(destination) &&
+            (landmark.contains(alias) || landmark.contains(destination))) return true
         if (alias in cues && cues.getValue(alias).containsMatchIn(query)) return false
         val label = alias + destination
         if (business.containsMatchIn(query) && !business.containsMatchIn(label)) return true
@@ -71,7 +75,8 @@ internal object PlaceEvidence {
         query: String, places: Map<String, String>, scores: Map<String, Double>,
         raw: Map<String, Double>, calibrated: Double, strict: Boolean = true
     ): Map<String, Double> {
-        if (query.length <= 3 || !descriptive.containsMatchIn(query) || otherPoi.containsMatchIn(query) || scores.values.any { it >= 0.65 }) return scores
+        val description = descriptive.containsMatchIn(query)
+        if (query.length <= 3 || (!strict && !description) || otherPoi.containsMatchIn(query) || scores.values.any { it >= 0.65 }) return scores
         val candidates = places.entries.mapNotNull { (alias, destination) ->
             val a = raw[alias] ?: return@mapNotNull null
             val b = raw[destination] ?: return@mapNotNull null
@@ -88,6 +93,14 @@ internal object PlaceEvidence {
         if (strict) {
             val winnerNames = places.filterValues { it == destination }.keys
             if (winnerNames.all { incompatible(query, it, destination) }) return scores
+            if (!description) {
+                // Short action phrases need a distinctive phrase and a clear semantic lead.
+                val unique = query.windowed(2).any { term ->
+                    term.none { it in generic } && winnerNames.any { term in it } &&
+                        places.none { (a, d) -> d != destination && (term in a || term in d) }
+                }
+                if (!unique || best < 0.60 || margin < 0.09 || facility.containsMatchIn(query)) return scores
+            }
             val overlap = query.any { c -> c !in generic && (c in destination || winnerNames.any { c in it }) }
             if (!overlap && (!agreement || margin < 0.075)) return scores
             if (!overlap && retail.containsMatchIn(query) && best < 0.70) return scores

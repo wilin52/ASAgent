@@ -101,6 +101,11 @@ internal class EmbeddingBenchmark(private val app: Context, private val engine: 
         val prior = knownNames + unseen.places.keys + unseen.places.values
         require((transfer.places.keys + transfer.places.values).none { it in prior })
         val verification = transfer.compare(engine, chosen.threshold, encode)
+        val previous = listOf(expanded, unseen, transfer)
+        val audit = PlaceChallenge(app, training + all + previous.flatMap { it.positives.keys + it.negatives },
+            "place_audit.json")
+        require((audit.places.keys + audit.places.values).none { it in prior || it in transfer.places || it in transfer.places.values })
+        val auditReport = audit.compare(engine, chosen.threshold, encode)
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         if (calibrate) engine.saveThreshold(hash, chosen.threshold)
         val result = listOf("$model · ${vectors.values.first().size} 维 · v5",
@@ -111,7 +116,7 @@ internal class EmbeddingBenchmark(private val app: Context, private val engine: 
             report("默认混合", hybrid(ThresholdCalibration.DEFAULT)),
             report("校准混合", hybrid(chosen.threshold)),
             report("纯模型诊断 ≥0.65", pure(0.65)),
-            report("纯模型诊断 ≥0.55", pure(0.55)), challenge, generalization, verification).joinToString("\n")
+            report("纯模型诊断 ≥0.55", pure(0.55)), challenge, generalization, verification, auditReport).joinToString("\n")
         if (!power) return@evaluate result
         if (compareThreads) {
             val checkVectors = eco(texts)

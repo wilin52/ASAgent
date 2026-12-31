@@ -74,6 +74,8 @@ def main():
             print("|---|---:|---:|---|", file=summary)
             for name, m in report["metrics"].items():
                 verdict = "FAIL" if m["medianUs"] > m["limitUs"] else "PASS"
+                if verdict == "FAIL" and re.fullmatch(r"[a-zA-Z0-9]+", name):
+                    print(f"::error::Trace {name} median {int(m['medianUs'])} us exceeds {int(m['limitUs'])} us")
                 print(f"| {name} | {m['medianUs']/1000:.3f} | {m['limitUs']/1000:.3f} | {verdict} |",
                       file=summary)
     if run.returncode or not re.search(r"(?m)^OK \(1 test\)", run.stdout):

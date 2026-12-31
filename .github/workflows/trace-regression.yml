@@ -58,15 +58,27 @@ jobs:
           echo "emulator=$emulator_version" >> build/reports/trace/environment.txt
       - name: Unit tests and isolated build
         run: |
+          set -o pipefail
           ./gradlew -PisolatedBench -PtraceOnly :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest --console=plain 2>&1 | tee build/reports/trace/gradle.log
       - name: Run the 60-task Trace suite
         timeout-minutes: 12
         run: |
           mkdir -p build/reports/trace
           export ANDROID_SERIAL=emulator-5554
-          "$ANDROID_HOME/emulator/emulator" -avd trace -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -accel on >build/reports/trace/emulator.log 2>&1 &
-          trap 'adb -s "$ANDROID_SERIAL" emu kill || true' EXIT
-          timeout 300 bash -c 'until adb -s "$ANDROID_SERIAL" shell getprop sys.boot_completed 2>/dev/null | grep -q "^1"; do sleep 3; done'
+          adb start-server
+          log=build/reports/trace/emulator.log
+          "$ANDROID_HOME/emulator/emulator" -avd trace -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -cores 2 -memory 2048 -accel on >"$log" 2>&1 &
+          emulator_pid=$!
+          trap 'timeout 10 adb -s "$ANDROID_SERIAL" emu kill || true' EXIT
+          deadline=$((SECONDS + 300))
+          until timeout 8 adb -s "$ANDROID_SERIAL" shell getprop sys.boot_completed 2>/dev/null | grep -q "^1"; do
+            if ! kill -0 "$emulator_pid" 2>/dev/null || (( SECONDS >= deadline )); then
+              reason=$(grep -Ei 'panic|fatal|error' "$log" | tail -1 | tr -cd '[:alnum:] ./_:-' | cut -c1-180)
+              echo "::error::API 36 emulator boot failed. See emulator.log. $reason"
+              exit 1
+            fi
+            sleep 3
+          done
           adb shell input keyevent 82
           python3 scripts/trace_regression.py --trace-only
       - name: Publish regression diagnostics

@@ -43,7 +43,7 @@ internal fun MemorySettings(agent: AgentViewModel) {
         OutlinedButton(enabled = ready, onClick = { agent.configureEmbedding(null, download = true) }) {
             Text("下载并替换为 BGE 中文 Q8 · 26.5 MB")
         }
-        Text("含固定集、90 条扩展和 126 条跨类别样例，不读取个人地点。功耗对照约 20 秒，请保持前台、亮度稳定，建议拔掉充电线。")
+        Text("含固定集、90 条扩展和 186 条跨类别样例，不读取个人地点。功耗对照约 20 秒，请保持前台、亮度稳定，建议拔掉充电线。")
         Row {
             OutlinedButton(enabled = ready, onClick = { agent.measureEmbedding(false) }) { Text("召回评测") }
             TextButton(enabled = ready, onClick = { agent.measureEmbedding(true) }) { Text("召回与功耗实测") }

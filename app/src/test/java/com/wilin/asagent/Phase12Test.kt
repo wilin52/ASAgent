@@ -18,6 +18,20 @@ class Phase12Test {
         }
     }
 
+    @Test fun distinguishesLandmarkFromDestination() {
+        assertTrue(PlaceEvidence.incompatible("球场隔壁的茶楼", "球场", "西山球场"))
+        assertFalse(PlaceEvidence.incompatible("球场隔壁的茶楼", "茶楼", "球场隔壁的茶楼"))
+        assertFalse(PlaceEvidence.incompatible("去球场附近", "球场", "西山球场"))
+    }
+
+    @Test fun distinctivePhraseRequiresClearLead() {
+        val places = mapOf("画画班" to "艺术教室", "舞蹈班" to "艺校")
+        fun result(second: Double) = PlaceEvidence.rescue("下班去画画", places, emptyMap(),
+            mapOf("画画班" to 0.68, "艺术教室" to 0.54, "舞蹈班" to second, "艺校" to 0.42), 0.725)
+        assertTrue(result(0.45).containsKey("画画班"))
+        assertTrue(result(0.63).isEmpty())
+    }
+
     @Test fun protectsKnownConcepts() {
         assertFalse(PlaceEvidence.incompatible("住所", "家", "阳光花园"))
         assertTrue(PlaceEvidence.incompatible("照相器材商城", "照相馆", "影楼"))

@@ -19,10 +19,6 @@ class EmbeddingDeviceTest {
         val power = InstrumentationRegistry.getArguments().getString("power", "true").toBoolean()
         val output = File(app.filesDir, "bench.txt")
         output.writeText("准备评测")
-        if (power && InstrumentationRegistry.getArguments().getString("unplug") == "true") {
-            output.writeText("等待断电")
-            PowerMeasurement(app).awaitDischarge()
-        }
         val rounds = InstrumentationRegistry.getArguments().getString("rounds", "1").toInt()
         val compare = InstrumentationRegistry.getArguments().getString("compare", "false").toBoolean()
         val size = if (compare) 3 else 2
@@ -31,6 +27,10 @@ class EmbeddingDeviceTest {
         if (power) csv.writeText("window,round,$mode,ms,plugged,discharging,temp,voltageMv,currentUa,chargeUah,energyNwh\n")
         var count = 0
         val report = try {
+            if (power && InstrumentationRegistry.getArguments().getString("unplug") == "true") {
+                output.writeText("等待断电")
+                PowerMeasurement(app).awaitDischarge()
+            }
             EmbeddingBenchmark(app, engine) { samples ->
                 val i = count++
                 val value = if (compare) ThreadComparison.order(i / 3)[i % 3].toString()
