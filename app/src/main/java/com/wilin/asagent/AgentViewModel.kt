@@ -6,12 +6,15 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-internal enum class Phase { IDLE, PLAN, RECOVERED, UNKNOWN, PARSING, CONFIRM, READY, EXECUTING, ANSWERED, HANDLED, FAILED, CONFIG, CANCELLED }
+internal enum class Phase { IDLE, DECIDING, REPLANNING, CLARIFY, APPROVE, STOPPED, PLAN, RECOVERED, UNKNOWN, PARSING, CONFIRM, READY, EXECUTING, ANSWERED, HANDLED, FAILED, CONFIG, CANCELLED }
 
 internal data class AgentState(
     val id: String = "",
@@ -23,15 +26,21 @@ internal data class AgentState(
     val result: ToolResult? = null,
     val provider: String = "",
     val plan: AgentPlan? = null,
+    val dynamic: Boolean = false,
+    val events: List<String> = emptyList(),
     val cloudOnly: Boolean = false
 ) {
     val dispatchKey get() = plan?.let { "$id/${it.index}" } ?: id
     val planning get() = plan != null && phase !in setOf(Phase.ANSWERED, Phase.HANDLED)
     val restored get() = phase == Phase.RECOVERED || phase == Phase.UNKNOWN
-    val busy get() = phase == Phase.PARSING || phase == Phase.READY || phase == Phase.EXECUTING
+    val busy get() = phase == Phase.DECIDING || phase == Phase.REPLANNING || phase == Phase.PARSING || phase == Phase.READY || phase == Phase.EXECUTING
 }
 
-internal class AgentViewModel(application: Application) : AndroidViewModel(application) {
+internal class AgentViewModel @JvmOverloads constructor(
+    application: Application,
+    planningModel: PlanningModel? = null,
+    private val lifetimeMs: Long = 180_000L
+) : AndroidViewModel(application) {
     private val routing = application.getSharedPreferences("routing", Application.MODE_PRIVATE)
     private val cloudPreference = MutableStateFlow(routing.getBoolean("adaptive", false))
     val adaptiveCloud = cloudPreference.asStateFlow()
@@ -50,7 +59,21 @@ internal class AgentViewModel(application: Application) : AndroidViewModel(appli
     val contextProvider = ContextProvider(application)
     val embeddings = EmbeddingEngine(application)
     val trace = TraceManager()
-    private val agent = AgentOrchestrator(AndroidModelGateway(application, monitor), MemoryRetriever(embeddings))
+    private val gateway = AndroidModelGateway(application, monitor)
+    // A blocking JNI or HTTP call can outlive cancellation. Await it from the
+    // session so its deadline can close the UI without waiting for native cleanup.
+    private val planner = PlanningModel { payload, provider ->
+        val request = viewModelScope.async { (planningModel ?: gateway).decide(payload, provider) }
+        try {
+            request.await()
+        } finally {
+            request.cancel()
+        }
+    }
+    private val agent = AgentOrchestrator(gateway, MemoryRetriever(embeddings))
+    private var session: ReactSession? = null
+    private var expiry: Job? = null
+    private var deadline = 0L
 
     private val measuring = MutableStateFlow(false)
     val measuringEmbedding = measuring.asStateFlow()
@@ -118,7 +141,7 @@ internal class AgentViewModel(application: Application) : AndroidViewModel(appli
     fun savePreferences(value: Preferences) {
         memory.save(value)
         viewModelScope.launch { embeddings.invalidate() }
-        if (current.value.intent is AgentIntent.PlaceChoices || current.value.phase == Phase.PARSING) clearTask()
+        if (session != null || current.value.intent is AgentIntent.PlaceChoices || current.value.phase == Phase.PARSING) clearTask()
         contextEngine.forget()
     }
 
@@ -150,7 +173,42 @@ internal class AgentViewModel(application: Application) : AndroidViewModel(appli
         if (current.value.busy || current.value.restored || current.value.planning || benchBusy) return
         val input = text?.trim().orEmpty()
         if (input.isEmpty()) return notice("没有识别到语音，请重试")
+        session?.let { run ->
+            if (current.value.phase == Phase.CLARIFY && !cloudOnly && valid(run)) {
+                try {
+                    run.reply(input)
+                    decide(run)
+                } catch (error: PlanStop) {
+                    notice(error.message.orEmpty())
+                }
+            }
+            return
+        }
         val id = System.currentTimeMillis().toString()
+        if (!cloudOnly) AgentPlanner.dynamicPrefix.find(input)?.let { prefix ->
+            val goal = input.drop(prefix.value.length).trim()
+            if (goal.length !in 1..512 || parseWeChatMessage(goal) != null)
+                return notice("请提供 1 到 512 字的规划目标，不含微信草稿")
+            val cloud = prefix.groupValues[1] == "云端规划"
+            val prior = if (prefix.groupValues[1] == "继续规划") {
+                contextEngine.priorPlan()?.takeIf { preferences.value.enabled }
+                    ?: return notice("没有可用的近期本地规划，请重新提供目标")
+            } else null
+            contextEngine.clearPlan()
+            trace.start(id, "动态规划")
+            tasks.clear()
+            AgentDebugLog.startSession(getApplication(), "动态规划", id)
+            current.value = AgentState(id, input, provider = provider, dynamic = true, cloudOnly = cloud,
+                source = if (cloud) RouteSource.CLOUD else RouteSource.LOCAL, phase = Phase.DECIDING)
+            val run = ReactSession(goal, if (cloud) provider else null, planner, prior = prior)
+            session = run
+            deadline = SystemClock.elapsedRealtime() + lifetimeMs
+            expiry = viewModelScope.launch {
+                delay(lifetimeMs)
+                if (session === run) endDynamic("规划总时限已到，请重新提交")
+            }
+            return decide(run)
+        }
         trace.start(id, "指令拆分")
         val plan = try {
             if (cloudOnly) null else AgentPlanner.plan(input)
@@ -163,6 +221,81 @@ internal class AgentViewModel(application: Application) : AndroidViewModel(appli
         val task = AgentState(id, input, provider = provider, cloudOnly = cloudOnly, plan = plan)
         if (plan == null) resolveStep(task)
         else publishPlan(task.copy(phase = Phase.PLAN, status = "请核对步骤后开始"))
+    }
+
+    private fun valid(run: ReactSession): Boolean {
+        if (session !== run) return false
+        if (SystemClock.elapsedRealtime() < deadline) return true
+        endDynamic("规划总时限已到，请重新提交")
+        return false
+    }
+
+    private fun endDynamic(message: String, answer: String? = null) {
+        val run = session ?: return
+        session = null
+        expiry?.cancel()
+        job?.cancel()
+        tasks.clear()
+        if (answer != null && run.provider == null && preferences.value.enabled)
+            contextEngine.rememberPlan(run.summary)
+        trace.finish(if (answer == null) "规划失败" else "完成")
+        current.value = current.value.copy(phase = if (answer == null) Phase.STOPPED else Phase.ANSWERED,
+            events = run.transcript, status = message, intent = answer?.let { AgentIntent.Answer(it) })
+    }
+
+    private fun decide(run: ReactSession, retry: Boolean = false) {
+        if (!valid(run)) return
+        val waiting = current.value.copy(phase = if (retry) Phase.REPLANNING else Phase.DECIDING,
+            status = if (retry) "工具不可用，正在重规划" else "正在规划下一步…",
+            events = run.transcript, intent = null, result = null)
+        current.value = waiting
+        trace.enter(if (retry) "自动重规划" else "动态决策", step = run.step + 1)
+        job = viewModelScope.launch {
+            try {
+                val situation = contextProvider.capture()
+                if (!valid(run)) return@launch
+                if (run.provider == null && (situation.power.hot || situation.power.lowMemory))
+                    throw PlanStop("设备过热或内存不足，已暂停本地规划")
+                if (run.provider != null && situation.network == NetworkState.OFFLINE)
+                    throw PlanStop("离线时无法使用云端规划")
+                val decision = run.next({ contextProvider.capture().time }) {
+                    ensureActive()
+                    trace.enter(it, step = if (it == "读取时间") run.step else run.step + 1)
+                }
+                ensureActive()
+                if (!valid(run)) return@launch
+                val updated = waiting.copy(events = run.transcript)
+                when (decision) {
+                    is Decision.Finish -> endDynamic("规划结束 · 工具结果以执行记录为准", decision.text)
+                    is Decision.Ask -> {
+                        trace.enter("等待用户补充", true)
+                        current.value = updated.copy(phase = Phase.CLARIFY, status = decision.text)
+                    }
+                    is Decision.Call -> {
+                        trace.enter("等待动作确认", true, run.step)
+                        current.value = updated.copy(phase = Phase.APPROVE, intent = decision.action,
+                            status = "第 " + run.step + " 步 · " + decision.label)
+                    }
+                    Decision.Time -> error("时间查询在会话内处理")
+                }
+            } catch (error: TimeoutCancellationException) {
+                if (session === run) endDynamic("模型决策超时")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (session === run) endDynamic(when (error) {
+                    is PlanStop -> error.message.orEmpty()
+                    is MissingConfig -> "请先配置云端模型密钥"
+                    else -> "规划中止，请检查模型或网络"
+                })
+            }
+        }
+    }
+
+    fun approveAction() {
+        val run = session ?: return
+        if (current.value.phase == Phase.APPROVE && !benchBusy && valid(run))
+            update(Phase.READY, "已确认，等待工具执行")
     }
 
     private fun publishPlan(task: AgentState) {
@@ -227,6 +360,7 @@ internal class AgentViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun runShortcut(action: AgentIntent.Action) {
+        if (session != null) return
         if (current.value.busy || current.value.restored || current.value.planning || benchBusy) return
         val id = AgentDebugLog.startSession(getApplication(), "手动操作")
         trace.start(id, "快捷操作")
@@ -262,17 +396,20 @@ internal class AgentViewModel(application: Application) : AndroidViewModel(appli
 
     fun reopenMap() {
         val task = current.value
-        if (!benchBusy && !task.busy && !task.restored && task.intent is AgentIntent.Navigate) update(Phase.READY, "重新打开高德")
+        if (!task.dynamic && !benchBusy && !task.busy && !task.restored && task.intent is AgentIntent.Navigate) update(Phase.READY, "重新打开高德")
     }
 
     suspend fun executePending(id: String, tool: Tool) {
         val task = current.value
         if (task.id != id || task.phase != Phase.READY) return
         val action = task.intent as? AgentIntent.Action ?: return
+        val run = session
+        if (task.dynamic && (run == null || !valid(run))) return
         trace.enter("执行前持久化")
         val marked = tasks.markDispatch(task.dispatchKey)
-        if (current.value.id != id || current.value.phase != Phase.READY) return
+        if (current.value !== task || (run != null && !valid(run))) return
         if (!marked) {
+            if (run != null) return endDynamic("无法保存执行标记，已停止")
             update(Phase.FAILED, "无法保存任务执行状态，已停止操作")
             return
         }
@@ -281,7 +418,8 @@ internal class AgentViewModel(application: Application) : AndroidViewModel(appli
         val result = try {
             agent.execute(action, tool)
         } catch (error: Exception) {
-            update(Phase.FAILED, "工具执行异常")
+            if (run != null) endDynamic("工具结果未知，请核对，已停止")
+            else update(Phase.FAILED, "工具执行异常")
             if (error is CancellationException) throw error
             return
         }
@@ -289,6 +427,17 @@ internal class AgentViewModel(application: Application) : AndroidViewModel(appli
         evaluator.executed(result)
         if (result is ToolResult.Launched && action is AgentIntent.Navigate && preferences.value.enabled) {
             contextEngine.launched(action)
+        }
+        if (run != null) {
+            if (!valid(run)) return
+            trace.enter("观察工具结果")
+            try {
+                run.accept(action, result)
+                decide(run, retry = result is ToolResult.Unavailable)
+            } catch (error: PlanStop) {
+                endDynamic(error.message.orEmpty())
+            }
+            return
         }
         val phase = when (result) {
             is ToolResult.Launched, is ToolResult.Scheduled -> Phase.HANDLED
@@ -317,6 +466,9 @@ internal class AgentViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun clearTask() {
+        if (current.value.dynamic) contextEngine.clearPlan()
+        session = null
+        expiry?.cancel()
         trace.finish("已取消")
         job?.cancel()
         tasks.clear()
@@ -324,15 +476,15 @@ internal class AgentViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun notice(message: String) {
-        if (!current.value.busy) current.value = current.value.copy(status = message)
+        if (!current.value.busy && current.value.phase != Phase.APPROVE) current.value = current.value.copy(status = message)
     }
 
     private fun update(phase: Phase, status: String, intent: AgentIntent? = current.value.intent) {
         val next = current.value.copy(phase = phase, status = status, intent = intent, result = null)
         when (phase) {
             Phase.READY, Phase.CONFIRM -> {
-                trace.resume(next.id, "保存执行状态", (next.plan?.index ?: 0) + 1)
-                tasks.save(next)
+                trace.resume(next.id, "保存执行状态", session?.step ?: ((next.plan?.index ?: 0) + 1))
+                if (!next.dynamic) tasks.save(next)
                 if (phase == Phase.CONFIRM) trace.enter("等待用户确认", true)
                 else trace.enter("等待工具调度")
             }

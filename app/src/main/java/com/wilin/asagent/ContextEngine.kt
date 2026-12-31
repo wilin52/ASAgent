@@ -33,11 +33,24 @@ internal data class TaskContext(
 }
 
 internal class ContextEngine {
+    private var lastPlan: String? = null
+    private var planAt = 0L
+
+    fun rememberPlan(summary: String) {
+        lastPlan = summary.takeLast(200)
+        planAt = SystemClock.elapsedRealtime()
+    }
+
+    fun priorPlan(): String? = lastPlan?.takeIf { SystemClock.elapsedRealtime() - planAt < 600_000L }
+
+    fun clearPlan() { lastPlan = null }
+
     private var previous: AgentIntent.Navigate? = null
     private var launchedAt = 0L
 
     fun snapshot(preferences: Preferences, adaptiveCloud: Boolean, situation: Situation): TaskContext {
-        if (!preferences.enabled || SystemClock.elapsedRealtime() - launchedAt >= 600_000L) forget()
+        if (!preferences.enabled) forget()
+        else if (SystemClock.elapsedRealtime() - launchedAt >= 600_000L) previous = null
         val policy = situation.power
         return TaskContext(preferences, previous, policy.save, policy.hot, adaptiveCloud, policy.lowMemory, situation)
     }
@@ -47,5 +60,8 @@ internal class ContextEngine {
         launchedAt = SystemClock.elapsedRealtime()
     }
 
-    fun forget() { previous = null }
+    fun forget() {
+        previous = null
+        clearPlan()
+    }
 }

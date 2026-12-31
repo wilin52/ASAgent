@@ -92,7 +92,7 @@ internal fun parseAlarmRequest(text: String): AlarmRequest? {
     return AlarmRequest(adjustedHour, minute, days)
 }
 
-private fun parseChineseNumber(value: String): Int? {
+internal fun parseChineseNumber(value: String): Int? {
     value.toIntOrNull()?.let { return it }
     val digits = mapOf('零' to 0, '〇' to 0, '一' to 1, '二' to 2, '三' to 3, '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9)
     if (value == "十") return 10

@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,11 +21,32 @@ internal data class PowerPolicy(
     val percent: Int?, val charging: Boolean?
 )
 
+// An expired coroutine can already be queued behind an inference. Only the
+// current generation can release the engine, even if cancellation came too late.
+internal class IdleGeneration {
+    @Volatile var generation = 0L
+        private set
+    private var due = Long.MAX_VALUE
+
+    fun invalidate() {
+        due = Long.MAX_VALUE
+        generation++
+    }
+
+    fun arm(now: Long, timeout: Long): Long {
+        due = now + timeout
+        return ++generation
+    }
+
+    fun expired(token: Long, now: Long) = token == generation && now >= due
+}
+
 // The engine and its idle timer share the process lifetime. No polling or wake lock.
 internal object PowerOptimizer {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val status = MutableStateFlow("尚未启动日常推理")
     val state = status.asStateFlow()
+    private val idle = IdleGeneration()
     @Volatile private var timer: Job? = null
 
     fun policy(context: Context): PowerPolicy {
@@ -54,29 +76,33 @@ internal object PowerOptimizer {
             save -> 15_000L
             else -> 120_000L
         }
-        if (memory.lowMemory || hot) trim(context)
+        if (memory.lowMemory || hot) trim(context, if (hot) "thermal" else "memory")
         return PowerPolicy(reason, threads, idle, save, hot, memory.lowMemory, percent.takeIf { it in 0..100 }, charging)
     }
 
     // Both timer changes and cleanUp are serialized by LocalModelRuntime.engineMutex.
     fun begin(policy: PowerPolicy?) {
+        idle.invalidate()
         timer?.cancel()
         timer = null
         status.value = if (policy == null) "独立评测中" else "${policy.reason} · ${policy.threads} 线程推理中"
     }
 
-    fun idle(policy: PowerPolicy, release: suspend () -> Unit) {
+    fun idle(context: Context, policy: PowerPolicy) {
         status.value = "${policy.reason} · ${policy.threads} 线程 · 空闲 ${policy.idleMs / 1000} 秒后卸载"
+        val token = idle.arm(SystemClock.elapsedRealtime(), policy.idleMs)
         timer = scope.launch {
             delay(policy.idleMs)
-            release()
+            LocalModelRuntime.trimIfIdle(context.applicationContext, "idle") {
+                idle.expired(token, SystemClock.elapsedRealtime())
+            }
         }
     }
 
-    fun trim(context: Context) {
+    fun trim(context: Context, reason: String = "background") {
         val pending = timer ?: return
         scope.launch {
-            LocalModelRuntime.trimIfIdle(context.applicationContext) {
+            LocalModelRuntime.trimIfIdle(context.applicationContext, reason) {
                 if (timer !== pending) false else {
                     pending.cancel()
                     true
@@ -86,6 +112,7 @@ internal object PowerOptimizer {
     }
 
     fun unloaded() {
+        idle.invalidate()
         timer = null
         status.value = "本地模型已释放"
     }

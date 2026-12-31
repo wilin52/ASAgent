@@ -2,26 +2,25 @@ diff --git a/examples/llama.android/lib/build.gradle.kts b/examples/llama.androi
 index ae95f41..0fc488f 100644
 --- a/examples/llama.android/lib/build.gradle.kts
 +++ b/examples/llama.android/lib/build.gradle.kts
-@@ -1,37 +1,33 @@
+@@ -1,5 +1,4 @@
  plugins {
      alias(libs.plugins.android.library)
 -    alias(libs.plugins.jetbrains.kotlin.android)
  }
- 
- android {
-     namespace = "com.arm.aichat"
+
+@@ -8,8 +7,8 @@ android {
      compileSdk = 36
- 
+
 -    ndkVersion = "29.0.13113456"
 +    ndkVersion = "30.0.16248370"
- 
+
      defaultConfig {
 -        minSdk = 33
 +        minSdk = 24
- 
+
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-         consumerProguardFiles("consumer-rules.pro")
- 
+@@ -17,12 +16,9 @@ android {
+
          ndk {
 -             abiFilters += listOf("arm64-v8a", "x86_64")
 +             abiFilters += listOf("arm64-v8a")
@@ -34,9 +33,8 @@ index ae95f41..0fc488f 100644
 -
                  arguments += "-DBUILD_SHARED_LIBS=ON"
                  arguments += "-DLLAMA_BUILD_APP=OFF"
-                 arguments += "-DLLAMA_BUILD_COMMON=ON"
-                 arguments += "-DLLAMA_OPENSSL=OFF"
- 
+@@ -31,6 +27,6 @@ android {
+
                  arguments += "-DGGML_NATIVE=OFF"
 -                arguments += "-DGGML_BACKEND_DL=ON"
 -                arguments += "-DGGML_CPU_ALL_VARIANTS=ON"
@@ -44,9 +42,7 @@ index ae95f41..0fc488f 100644
 +                arguments += "-DGGML_CPU_ALL_VARIANTS=OFF"
                  arguments += "-DGGML_LLAMAFILE=OFF"
              }
-         }
-@@ -49,14 +45,6 @@ android {
-         sourceCompatibility = JavaVersion.VERSION_17
+@@ -50,12 +46,4 @@ android {
          targetCompatibility = JavaVersion.VERSION_17
      }
 -    kotlin {
@@ -59,58 +55,48 @@ index ae95f41..0fc488f 100644
 -
      packaging {
          resources {
-             excludes += "/META-INF/{AL2.0,LGPL2.1}"
-@@ -72,7 +60,7 @@ android {
- 
+@@ -73,5 +61,5 @@ android {
  dependencies {
      implementation(libs.androidx.core.ktx)
 -    implementation(libs.androidx.datastore.preferences)
 +    implementation(libs.kotlinx.coroutines.android)
- 
+
      testImplementation(libs.junit)
-     androidTestImplementation(libs.androidx.junit)
 diff --git a/examples/llama.android/lib/src/main/cpp/CMakeLists.txt b/examples/llama.android/lib/src/main/cpp/CMakeLists.txt
 index 20c9e3b..d4fa37c 100644
 --- a/examples/llama.android/lib/src/main/cpp/CMakeLists.txt
 +++ b/examples/llama.android/lib/src/main/cpp/CMakeLists.txt
-@@ -33,6 +33,10 @@ endif()
- set(LLAMA_SRC ${CMAKE_CURRENT_LIST_DIR}/../../../../../../)
+@@ -34,4 +34,8 @@ set(LLAMA_SRC ${CMAKE_CURRENT_LIST_DIR}/../../../../../../)
  add_subdirectory(${LLAMA_SRC} build-llama)
- 
+
 +# With dynamic backend loading disabled, the registry in ggml must be compiled
 +# with the CPU backend enabled so it registers the linked ggml-cpu library.
 +target_compile_definitions(ggml PUBLIC GGML_USE_CPU)
 +
  add_library(${CMAKE_PROJECT_NAME} SHARED
          ai_chat.cpp)
- 
 diff --git a/examples/llama.android/lib/src/main/cpp/ai_chat.cpp b/examples/llama.android/lib/src/main/cpp/ai_chat.cpp
-index 3315120..994555c 100644
+index 3315120..f24546d 100644
 --- a/examples/llama.android/lib/src/main/cpp/ai_chat.cpp
 +++ b/examples/llama.android/lib/src/main/cpp/ai_chat.cpp
-@@ -3,6 +3,8 @@
- #include <iomanip>
+@@ -4,4 +4,6 @@
  #include <cmath>
  #include <string>
 +#include <mutex>
 +#include <memory>
  #include <unistd.h>
  #include <sampling.h>
- 
-@@ -28,9 +30,9 @@ constexpr int   N_THREADS_MIN           = 2;
- constexpr int   N_THREADS_MAX           = 4;
+@@ -29,7 +31,7 @@ constexpr int   N_THREADS_MAX           = 4;
  constexpr int   N_THREADS_HEADROOM      = 2;
- 
+
 -constexpr int   DEFAULT_CONTEXT_SIZE    = 8192;
 +constexpr int   DEFAULT_CONTEXT_SIZE    = 1024;
  constexpr int   OVERFLOW_HEADROOM       = 4;
 -constexpr int   BATCH_SIZE              = 512;
 +constexpr int   BATCH_SIZE              = 128;
  constexpr float DEFAULT_SAMPLER_TEMP    = 0.3f;
- 
- static llama_model                      * g_model;
-@@ -38,22 +40,31 @@ static llama_context                    * g_context;
- static common_batch                       g_batch;
+
+@@ -39,4 +41,17 @@ static common_batch                       g_batch;
  static common_chat_templates_ptr          g_chat_templates;
  static common_sampler                   * g_sampler;
 +static std::mutex                         g_model_load_log_mutex;
@@ -126,20 +112,20 @@ index 3315120..994555c 100644
 +    }
 +    aichat_android_log_callback(level, text, user_data);
 +}
- 
+
  extern "C"
- JNIEXPORT void JNICALL
+@@ -44,15 +59,11 @@ JNIEXPORT void JNICALL
  Java_com_arm_aichat_internal_InferenceEngineImpl_init(JNIEnv *env, jobject /*unused*/, jstring nativeLibDir) {
      // Set llama log handler to Android
 -    llama_log_set(aichat_android_log_callback, nullptr);
-+    llama_log_set(aichat_capture_log_callback, nullptr);
- 
+-
 -    // Loading all CPU backend variants
 -    const auto *path_to_backend = env->GetStringUTFChars(nativeLibDir, 0);
 -    LOGi("Loading backends from %s", path_to_backend);
 -    ggml_backend_load_all_from_path(path_to_backend);
 -    env->ReleaseStringUTFChars(nativeLibDir, path_to_backend);
--
++    llama_log_set(aichat_capture_log_callback, nullptr);
+
 -    // Initialize backends
 +    // The Android build links the portable ARM CPU backend statically.
 +    // Dynamic backend scanning can fail under Android's app linker namespace,
@@ -148,12 +134,10 @@ index 3315120..994555c 100644
 -    LOGi("Backend initiated; Log handler set.");
 +    LOGi("Static ARM CPU backend initialized; log handler set.");
  }
- 
- extern "C"
-@@ -61,6 +72,11 @@ JNIEXPORT jint JNICALL
- Java_com_arm_aichat_internal_InferenceEngineImpl_load(JNIEnv *env, jobject, jstring jmodel_path) {
+
+@@ -62,4 +73,9 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_load(JNIEnv *env, jobject, jstr
      llama_model_params model_params = llama_model_default_params();
- 
+
 +    {
 +        std::lock_guard<std::mutex> lock(g_model_load_log_mutex);
 +        g_model_load_log.clear();
@@ -161,11 +145,9 @@ index 3315120..994555c 100644
 +
      const auto *model_path = env->GetStringUTFChars(jmodel_path, 0);
      LOGd("%s: Loading model from: \n%s\n", __func__, model_path);
- 
-@@ -73,6 +89,13 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_load(JNIEnv *env, jobject, jstr
-     return 0;
+@@ -74,4 +90,11 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_load(JNIEnv *env, jobject, jstr
  }
- 
+
 +extern "C"
 +JNIEXPORT jstring JNICALL
 +Java_com_arm_aichat_internal_InferenceEngineImpl_lastLoadError(JNIEnv *env, jobject) {
@@ -175,11 +157,9 @@ index 3315120..994555c 100644
 +
  static llama_context *init_context(llama_model *model, const int n_ctx = DEFAULT_CONTEXT_SIZE) {
      if (!model) {
-         LOGe("%s: model cannot be null", __func__);
-@@ -122,6 +145,14 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_prepare(JNIEnv * /*env*/, jobje
-     return 0;
+@@ -123,4 +146,12 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_prepare(JNIEnv * /*env*/, jobje
  }
- 
+
 +extern "C"
 +JNIEXPORT void JNICALL
 +Java_com_arm_aichat_internal_InferenceEngineImpl_configureThreads(JNIEnv *, jobject, jint count) {
@@ -190,9 +170,95 @@ index 3315120..994555c 100644
 +
  static std::string get_backend() {
      std::vector<std::string> backends;
-     for (size_t i = 0; i < ggml_backend_reg_count(); i++) {
-@@ -563,3 +594,55 @@ JNIEXPORT void JNICALL
- Java_com_arm_aichat_internal_InferenceEngineImpl_shutdown(JNIEnv *, jobject /*unused*/) {
+@@ -294,5 +325,4 @@ static std::string chat_add_and_format(const std::string &role, const std::strin
+             g_chat_templates.get(), chat_msgs, new_msg, role == ROLE_USER, /* use_jinja */ false);
+     chat_msgs.push_back(new_msg);
+-    LOGi("%s: Formatted and added %s message: \n%s\n", __func__, role.c_str(), formatted.c_str());
+     return formatted;
+ }
+@@ -314,4 +344,18 @@ static void reset_short_term_states() {
+ }
+
++// Only retain the system prefix. The caller supplies explicit, bounded history.
++extern "C"
++JNIEXPORT jboolean JNICALL
++Java_com_arm_aichat_internal_InferenceEngineImpl_rewindPrompt(JNIEnv *, jobject, jboolean greedy) {
++    if (!g_context || !g_sampler || system_prompt_position <= 0 ||
++        !llama_memory_seq_rm(llama_get_memory(g_context), 0, system_prompt_position, -1)) return JNI_FALSE;
++    if (chat_msgs.size() > 1) chat_msgs.resize(1);
++    current_position = system_prompt_position;
++    reset_short_term_states();
++    common_sampler_free(g_sampler);
++    g_sampler = new_sampler(greedy ? 0.0f : DEFAULT_SAMPLER_TEMP);
++    return g_sampler != nullptr;
++}
++
+ static int decode_tokens_in_batches(
+         llama_context *context,
+@@ -364,5 +408,4 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processSystemPrompt(
+     // Obtain system prompt from JEnv
+     const auto *system_prompt = env->GetStringUTFChars(jsystem_prompt, nullptr);
+-    LOGd("%s: System prompt received: \n%s", __func__, system_prompt);
+     std::string formatted_system_prompt(system_prompt);
+
+@@ -377,7 +420,4 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processSystemPrompt(
+     const auto system_tokens = common_tokenize(g_context, formatted_system_prompt,
+                                                has_chat_template, has_chat_template);
+-    for (auto id: system_tokens) {
+-        LOGv("token: `%s`\t -> `%d`", common_token_to_piece(g_context, id).c_str(), id);
+-    }
+
+     // Handle context overflow
+@@ -413,5 +453,4 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processUserPrompt(
+     // Obtain and tokenize user prompt
+     const auto *const user_prompt = env->GetStringUTFChars(juser_prompt, nullptr);
+-    LOGd("%s: User prompt received: \n%s", __func__, user_prompt);
+     std::string formatted_user_prompt(user_prompt);
+
+@@ -425,16 +464,9 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processUserPrompt(
+     // Decode formatted user prompts
+     auto user_tokens = common_tokenize(g_context, formatted_user_prompt, has_chat_template, has_chat_template);
+-    for (auto id: user_tokens) {
+-        LOGv("token: `%s`\t -> `%d`", common_token_to_piece(g_context, id).c_str(), id);
+-    }
+
+-    // Ensure user prompt doesn't exceed the context size by truncating if necessary.
++    // Reject incomplete requests before decoding.
+     const int user_prompt_size = (int) user_tokens.size();
+     const int max_batch_size = DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM;
+-    if (user_prompt_size > max_batch_size) {
+-        const int skipped_tokens = user_prompt_size - max_batch_size;
+-        user_tokens.resize(max_batch_size);
+-        LOGw("%s: User prompt too long! Skipped %d tokens!", __func__, skipped_tokens);
+-    }
++    if (user_prompt_size + current_position + n_predict >= max_batch_size) return 1;
+
+     // Decode user tokens in batches
+@@ -446,5 +478,5 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processUserPrompt(
+     // Update position
+     current_position += user_prompt_size;
+-    stop_generation_position = current_position + user_prompt_size + n_predict;
++    stop_generation_position = current_position + n_predict;
+     return 0;
+ }
+@@ -519,5 +551,4 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_generateNextToken(
+     // Stop if next token is EOG
+     if (llama_vocab_is_eog(llama_model_get_vocab(g_model), new_token_id)) {
+-        LOGd("id: %d,\tIS EOG!\nSTOP.", new_token_id);
+         chat_add_and_format(ROLE_ASSISTANT, assistant_ss.str());
+         return nullptr;
+@@ -532,10 +563,8 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_generateNextToken(
+     if (is_valid_utf8(cached_token_chars.c_str())) {
+         result = env->NewStringUTF(cached_token_chars.c_str());
+-        LOGv("id: %d,\tcached: `%s`,\tnew: `%s`", new_token_id, cached_token_chars.c_str(), new_token_chars.c_str());
+
+         assistant_ss << cached_token_chars;
+         cached_token_chars.clear();
+     } else {
+-        LOGv("id: %d,\tappend to cache", new_token_id);
+         result = env->NewStringUTF("");
+     }
+@@ -564,2 +593,54 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_shutdown(JNIEnv *, jobject /*un
      llama_backend_free();
  }
 +
@@ -251,9 +317,8 @@ diff --git a/examples/llama.android/lib/src/main/cpp/logging.h b/examples/llama.
 index 2e768d2..90a1878 100644
 --- a/examples/llama.android/lib/src/main/cpp/logging.h
 +++ b/examples/llama.android/lib/src/main/cpp/logging.h
-@@ -23,7 +23,13 @@
- #endif
- 
+@@ -24,5 +24,11 @@
+
  static inline int ai_should_log(int prio) {
 +#if defined(__ANDROID_API__) && __ANDROID_API__ >= 30
      return __android_log_is_loggable(prio, LOG_TAG, LOG_MIN_LEVEL);
@@ -263,21 +328,22 @@ index 2e768d2..90a1878 100644
 +    return prio >= LOG_MIN_LEVEL;
 +#endif
  }
- 
- #if LOG_MIN_LEVEL <= ANDROID_LOG_VERBOSE
+
 diff --git a/examples/llama.android/lib/src/main/java/com/arm/aichat/InferenceEngine.kt b/examples/llama.android/lib/src/main/java/com/arm/aichat/InferenceEngine.kt
-index 26c1668..8a978db 100644
+index 26c1668..05dd6bb 100644
 --- a/examples/llama.android/lib/src/main/java/com/arm/aichat/InferenceEngine.kt
 +++ b/examples/llama.android/lib/src/main/java/com/arm/aichat/InferenceEngine.kt
-@@ -16,10 +16,15 @@ interface InferenceEngine {
-     /**
+@@ -17,8 +17,16 @@ interface InferenceEngine {
       * Load a model from the given path.
       *
 -     * @throws UnsupportedArchitectureException if model architecture not supported
 +     * @throws ModelLoadException if the native llama.cpp model loader cannot load the model file
       */
      suspend fun loadModel(pathToModel: String)
- 
+
++    /** Drop all tokens after the system prefix and reset the sampler for a new request. */
++    suspend fun resetToSystemPrompt(greedy: Boolean)
++
 +    /** Adjust prompt and generation worker counts between requests. */
 +    suspend fun setThreadCount(count: Int)
 +
@@ -285,19 +351,16 @@ index 26c1668..8a978db 100644
 +
      /**
       * Sends a system prompt to the loaded model
-      */
-@@ -86,4 +91,4 @@ val State.isModelLoaded: Boolean
-         this is State.ProcessingUserPrompt ||
+@@ -87,3 +95,3 @@ val State.isModelLoaded: Boolean
          this is State.Generating
- 
+
 -class UnsupportedArchitectureException : Exception()
 +class ModelLoadException(message: String) : Exception(message)
 diff --git a/examples/llama.android/lib/src/main/java/com/arm/aichat/internal/InferenceEngineImpl.kt b/examples/llama.android/lib/src/main/java/com/arm/aichat/internal/InferenceEngineImpl.kt
-index a293796..87f6d61 100644
+index a293796..a2931f2 100644
 --- a/examples/llama.android/lib/src/main/java/com/arm/aichat/internal/InferenceEngineImpl.kt
 +++ b/examples/llama.android/lib/src/main/java/com/arm/aichat/internal/InferenceEngineImpl.kt
-@@ -3,7 +3,7 @@ package com.arm.aichat.internal
- import android.content.Context
+@@ -4,10 +4,11 @@ import android.content.Context
  import android.util.Log
  import com.arm.aichat.InferenceEngine
 -import com.arm.aichat.UnsupportedArchitectureException
@@ -305,16 +368,28 @@ index a293796..87f6d61 100644
  import com.arm.aichat.internal.InferenceEngineImpl.Companion.getInstance
  import dalvik.annotation.optimization.FastNative
  import kotlinx.coroutines.CancellationException
-@@ -85,9 +85,27 @@ internal class InferenceEngineImpl private constructor(
-     @FastNative
+ import kotlinx.coroutines.CoroutineScope
+-import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.asCoroutineDispatcher
++import java.util.concurrent.Executors
+ import kotlinx.coroutines.ExperimentalCoroutinesApi
+ import kotlinx.coroutines.SupervisorJob
+@@ -86,7 +87,32 @@ internal class InferenceEngineImpl private constructor(
      private external fun load(modelPath: String): Int
- 
+
 +    @FastNative
 +    private external fun lastLoadError(): String
 +
      @FastNative
      private external fun prepare(): Int
- 
+
++    private external fun rewindPrompt(greedy: Boolean): Boolean
++
++    override suspend fun resetToSystemPrompt(greedy: Boolean) = withContext(llamaDispatcher) {
++        check(_state.value is InferenceEngine.State.ModelReady)
++        check(rewindPrompt(greedy)) { "Cannot restore system prefix" }
++    }
++
 +    private external fun configureThreads(count: Int)
 +
 +    private external fun embedNative(path: String, texts: Array<String>, threads: Int): FloatArray?
@@ -332,9 +407,14 @@ index a293796..87f6d61 100644
 +
      @FastNative
      private external fun systemInfo(): String
- 
-@@ -166,7 +184,13 @@ internal class InferenceEngineImpl private constructor(
-                 _state.value = InferenceEngine.State.LoadingModel
+@@ -122,5 +148,5 @@ internal class InferenceEngineImpl private constructor(
+      */
+     @OptIn(ExperimentalCoroutinesApi::class)
+-    private val llamaDispatcher = Dispatchers.IO.limitedParallelism(1)
++    private val llamaDispatcher = Executors.newSingleThreadExecutor { Thread(it, "llama-worker") }.asCoroutineDispatcher()
+     private val llamaScope = CoroutineScope(llamaDispatcher + SupervisorJob())
+
+@@ -167,5 +193,11 @@ internal class InferenceEngineImpl private constructor(
                  load(pathToModel).let {
                      // TODO-han.yin: find a better way to pass other error codes
 -                    if (it != 0) throw UnsupportedArchitectureException()
@@ -347,4 +427,10 @@ index a293796..87f6d61 100644
 +                    }
                  }
                  prepare().let {
-                     if (it != 0) throw IOException("Failed to prepare resources")
+@@ -232,5 +264,5 @@ internal class InferenceEngineImpl private constructor(
+                 if (result != 0) {
+                     Log.e(TAG, "Failed to process user prompt: $result")
+-                    return@flow
++                    error("User prompt rejected: $result")
+                 }
+             }

@@ -16,16 +16,23 @@ class TraceDeviceTest {
         assumeTrue(app.packageName.endsWith(".bench"))
         val output = File(app.filesDir, "trace.json")
         output.writeText(JSONObject().put("status", "running").toString())
-        val rounds = List(3) { runRound(app) }
+        val hosted = InstrumentationRegistry.getArguments().getString("profile") == "hosted"
+        if (hosted) {
+            check(android.os.Build.VERSION.SDK_INT == 36 && "x86_64" in android.os.Build.SUPPORTED_ABIS)
+            runRound(app) // Exclude the first round on the newly installed APK.
+        }
         val baseline = InstrumentationRegistry.getInstrumentation().context.assets
-            .open("trace-baseline.json").bufferedReader().use { JSONObject(it.readText()) }
+            .open(if (hosted) "trace-hosted.json" else "trace-baseline.json").bufferedReader().use { JSONObject(it.readText()) }
+        val count = baseline.optInt("rounds", 3)
+        require(count in 3..9 && count % 2 == 1)
+        val rounds = List(count) { runRound(app) }
         val results = JSONObject()
         val violations = JSONArray()
         val metrics = baseline.getJSONObject("metricsUs")
         val tolerance = baseline.getDouble("tolerance")
         for (name in metrics.keys()) {
             val samples = rounds.map { it.getLong(name) }
-            val median = samples.sorted()[1]
+            val median = samples.sorted()[count / 2]
             val reference = metrics.getLong(name)
             val limit = (reference * (1 + tolerance)).toLong()
             if (median > limit) violations.put(name)

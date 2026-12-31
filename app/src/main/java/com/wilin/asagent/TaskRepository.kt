@@ -9,13 +9,29 @@ import org.json.JSONObject
 internal class TaskRepository(context: Context) {
     private val prefs = context.getSharedPreferences("agent_pending", Context.MODE_PRIVATE)
 
+    // Only fields consumed by restore(). PLAN, PARSING and READY all recover
+    // to the same confirmation screen when their payloads are identical.
+    private data class Payload(
+        val id: String, val input: String, val provider: String, val cloudOnly: Boolean,
+        val plan: AgentPlan?, val restoredIntent: AgentIntent?
+    )
+    private data class Saved(val payload: Payload, val encoded: String, val time: Long)
+    private var saved: Saved? = null
+
     fun save(task: AgentState) {
-        if (task.plan?.containsDraft == true || parseWeChatMessage(task.input) != null ||
+        if (task.dynamic || task.plan?.containsDraft == true || parseWeChatMessage(task.input) != null ||
             task.intent is AgentIntent.Draft || task.intent is AgentIntent.OpenApp) {
             clear()
             return
         }
-        val record = JSONObject().put("version", 1).put("time", System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val payload = Payload(task.id, task.input, task.provider, task.cloudOnly, task.plan,
+            task.intent.takeIf { it is AgentIntent.Navigate || it is AgentIntent.Reminder })
+        val previous = saved
+        if (previous != null && previous.payload == payload && now - previous.time in 0L..30000L &&
+            !prefs.contains("dispatch") && prefs.getString("pending", null) == previous.encoded) return
+
+        val record = JSONObject().put("version", 1).put("time", now)
             .put("id", task.id).put("input", task.input).put("phase", task.phase.name)
             .put("provider", task.provider).put("cloudOnly", task.cloudOnly)
         task.plan?.let {
@@ -26,7 +42,9 @@ internal class TaskRepository(context: Context) {
             is AgentIntent.Navigate -> record.put("destination", intent.destination).put("mode", intent.mode.name)
             else -> Unit
         }
-        prefs.edit().remove("dispatch").putString("pending", record.toString()).apply()
+        val encoded = record.toString()
+        prefs.edit().remove("dispatch").putString("pending", encoded).apply()
+        saved = Saved(payload, encoded, now)
     }
 
     // Flush a dispatch marker before interacting with Android. If the process dies after
@@ -35,7 +53,10 @@ internal class TaskRepository(context: Context) {
         prefs.edit().putString("dispatch", id).commit()
     }
 
-    fun clear() { prefs.edit().clear().apply() }
+    fun clear() {
+        saved = null
+        prefs.edit().clear().apply()
+    }
 
     fun restore(): AgentState {
         val raw = prefs.getString("pending", null) ?: return AgentState()

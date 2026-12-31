@@ -83,7 +83,7 @@ private fun AssistantScreen(agent: AgentViewModel) {
     val benchmark by agent.benchmarkState.collectAsStateWithLifecycle()
     val measuring by agent.measuringEmbedding.collectAsStateWithLifecycle()
     val busy = task.busy || task.restored || benchmark.running || measuring
-    val inputBlocked = busy || task.planning
+    val inputBlocked = busy || task.planning || task.phase == Phase.APPROVE
     val utterance = task.input
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -523,6 +523,14 @@ private fun AssistantScreen(agent: AgentViewModel) {
         if (benchmark.running) {
             TextButton(onClick = { settingsPage = "evaluation" }) { Text("本地评测进行中，查看进度", color = Green) }
         }
+        if (task.dynamic) {
+            Text(if (task.cloudOnly) "云端规划 · 目标、补充和执行记录会发给所选模型" else "端侧动态规划", color = Green)
+            task.events.forEach { Text(it, color = Muted, fontSize = 13.sp) }
+            if (task.phase == Phase.APPROVE) {
+                Button(enabled = !busy, onClick = agent::approveAction) { Text("确认执行此步") }
+            }
+            if (task.phase == Phase.CLARIFY) Text("请用文字或语音补充，或关闭本次规划", color = Green)
+        }
         task.plan?.let { plan ->
             Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
                 Text("任务计划 · 第 ${plan.index + 1} / ${plan.steps.size} 步", color = Green)
@@ -577,7 +585,7 @@ private fun AssistantScreen(agent: AgentViewModel) {
                         is AgentIntent.Answer -> Text(intent.text, color = Ink)
                         is AgentIntent.Navigate -> {
                             Text("高德目的地：${intent.destination} · ${intent.mode.label()}", color = Green)
-                            if (task.plan == null) Button(enabled = !busy, onClick = agent::reopenMap) { Text("重新打开高德规划") }
+                            if (!task.dynamic && task.plan == null) Button(enabled = !busy, onClick = agent::reopenMap) { Text("重新打开高德规划") }
                         }
                         is AgentIntent.Nearby -> Text("高德附近搜索：${intent.keyword}", color = Ink)
                         is AgentIntent.Reminder -> {
@@ -588,9 +596,9 @@ private fun AssistantScreen(agent: AgentViewModel) {
                         }
                         else -> Unit
                     }
-                    if (!busy && task.source != RouteSource.CONTEXT) FeedbackEditor(agent, task)
+                    if (!task.dynamic && !busy && task.source != RouteSource.CONTEXT) FeedbackEditor(agent, task)
                     Row {
-                        if (task.source != RouteSource.CONTEXT && task.plan == null && task.intent !is AgentIntent.PlaceChoices && (task.intent !is AgentIntent.Action || task.intent is AgentIntent.Navigate)) {
+                        if (!task.dynamic && task.source != RouteSource.CONTEXT && task.plan == null && task.intent !is AgentIntent.PlaceChoices && (task.intent !is AgentIntent.Action || task.intent is AgentIntent.Navigate)) {
                             TextButton(enabled = !busy, onClick = { agent.submit(utterance, selectedProvider, cloudOnly = true) }) {
                                 Text("发送到云端（$selectedProvider）", color = Green)
                             }
@@ -617,7 +625,7 @@ private fun AssistantScreen(agent: AgentViewModel) {
             OutlinedTextField(
                 value = manualInstruction,
                 onValueChange = { manualInstruction = it },
-                placeholder = { Text("输入指令，例如：五分钟后叫我", color = Muted, fontSize = 13.sp) },
+                placeholder = { Text("试试「智能规划，查询时间再去机场」", color = Muted, fontSize = 13.sp) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { submitManualInstruction() }),

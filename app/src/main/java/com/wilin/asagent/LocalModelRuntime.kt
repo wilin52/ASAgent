@@ -20,6 +20,7 @@ object LocalModelRuntime {
     const val MODEL_FILE = "Qwen3-0.6B-Q4_K_M.gguf"
     private const val MODEL_URL = "https://huggingface.co/NANI-Nithin/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf?download=true"
     internal const val SYSTEM_PROMPT = "你是手机语音助手的本地意图解析器。用户输入后只输出一个JSON对象，不要解释、不要Markdown、不要思考过程。导航请求输出{\"action\":\"navigate\",\"destination\":\"纯地点名称\",\"mode\":\"drive|transit|walk|bike\"}；默认驾车，公交或地铁用transit，步行用walk，骑行用bike。提醒请求输出{\"action\":\"reminder\",\"task\":\"提醒内容\",\"minutes\":整数}。其他请求输出{\"action\":\"answer\",\"text\":\"简短中文回答\"}。不要编造联系人或地点。"
+    private var loadedPrompt: String? = null
     private val engineMutex = Mutex()
 
     internal suspend fun embed(context: Context, model: File, texts: List<String>, threads: Int) = engineMutex.withLock {
@@ -82,10 +83,22 @@ object LocalModelRuntime {
         }
     }
 
-    internal suspend fun trimIfIdle(context: Context, claim: () -> Boolean) = engineMutex.withLock {
+    private val releases = mutableMapOf<String, Int>()
+
+    internal suspend fun releaseCounts() = engineMutex.withLock { releases.toMap() }
+
+    private fun release(engine: InferenceEngine, reason: String) {
+        if (engine.state.value !is InferenceEngine.State.ModelReady &&
+            engine.state.value !is InferenceEngine.State.Error) return
+        engine.cleanUp()
+        loadedPrompt = null
+        releases[reason] = (releases[reason] ?: 0) + 1
+    }
+
+    internal suspend fun trimIfIdle(context: Context, reason: String = "explicit", claim: () -> Boolean) = engineMutex.withLock {
         if (!claim()) return@withLock
         val engine = AiChat.getInferenceEngine(context)
-        if (engine.state.value is InferenceEngine.State.ModelReady) engine.cleanUp()
+        release(engine, reason)
         PowerOptimizer.unloaded()
     }
 
@@ -94,18 +107,22 @@ object LocalModelRuntime {
         instruction: String,
         isolated: Boolean = false,
         model: File = modelFile(context),
+        systemPrompt: String = SYSTEM_PROMPT,
         report: (InferenceSample) -> Unit
     ): String = engineMutex.withLock {
         check(model.isFile) { "本地模型尚未下载" }
         val engine = AiChat.getInferenceEngine(context.applicationContext)
         engine.state.first { it !is InferenceEngine.State.Uninitialized && it !is InferenceEngine.State.Initializing }
-        fun unload() {
-            if (engine.state.value is InferenceEngine.State.ModelReady ||
-                engine.state.value is InferenceEngine.State.Error) engine.cleanUp()
+        val planning = systemPrompt != SYSTEM_PROMPT
+        val policy = if (isolated && !planning) null else PowerOptimizer.policy(context).let {
+            if (planning) it.copy(idleMs = minOf(it.idleMs, 30_000L)) else it
         }
-        val policy = if (isolated) null else PowerOptimizer.policy(context)
         PowerOptimizer.begin(policy)
-        if (isolated) unload()
+        when {
+            engine.state.value is InferenceEngine.State.Error -> release(engine, "error")
+            isolated -> release(engine, "isolated")
+            loadedPrompt != systemPrompt -> release(engine, "prompt_change")
+        }
         val measurement = PerformanceMonitor.Measurement()
         var success = false
         try {
@@ -113,29 +130,31 @@ object LocalModelRuntime {
                 is InferenceEngine.State.Initialized -> {
                     engine.loadModel(model.absolutePath)
                     policy?.let { engine.setThreadCount(it.threads) }
-                    engine.setSystemPrompt(SYSTEM_PROMPT)
+                    engine.setSystemPrompt(systemPrompt)
+                    loadedPrompt = systemPrompt
                     measurement.loaded()
                 }
                 is InferenceEngine.State.ModelReady -> policy?.let { engine.setThreadCount(it.threads) }
                 else -> error("本地模型当前不可用")
             }
-            engine.sendUserPrompt("/no_think\n用户指令：$instruction", predictLength = 96)
+            engine.resetToSystemPrompt(planning)
+            engine.sendUserPrompt("/no_think\n用户指令：$instruction", predictLength = if (systemPrompt == SYSTEM_PROMPT) 96 else 192)
                 .onEach { if (it.isNotBlank()) measurement.output() }
                 .toList().joinToString("").trim().also { success = it.isNotBlank() }
         } finally {
             try {
                 report(measurement.finish(context, success))
             } finally {
-                if (policy == null || !success || policy.idleMs == 0L) {
-                    unload()
+                if (isolated || policy == null || !success || policy.idleMs == 0L) {
+                    release(engine, when {
+                        !success -> "failed"
+                        isolated -> "isolated"
+                        policy?.hot == true -> "thermal"
+                        else -> "memory"
+                    })
                     PowerOptimizer.unloaded()
                 } else {
-                    PowerOptimizer.idle(policy) {
-                        engineMutex.withLock {
-                            unload()
-                            PowerOptimizer.unloaded()
-                        }
-                    }
+                    PowerOptimizer.idle(context.applicationContext, policy)
                 }
             }
         }
