@@ -148,4 +148,48 @@ internal object PlaceEvidence {
         val winner = if (raw.getValue(alias) >= raw.getValue(name)) alias else name
         return scores + (winner to (0.65 + lead * 0.05))
     }
+
+    private val specializedService = Regex("保养|清洗|摄影|加工|回收|展会|收藏展|大排档|修理|售后|代办|出租|二手|配送|托运|仓储|报名|批发")
+    private val venue = Regex("剧院|音乐厅|运动场|体育场|球场|展馆|演艺厅|博物院")
+    private val request = Regex("想|要|给|帮|带|找|做|打|办|买|卖|看|听|学|练|取|送|吃|喝|换|约|订|试|玩|修|挑|逛|拿|搭|坐|洗|拍|剪|寄|退|租|借|还|乘|教|体验|去哪|哪里|地方")
+
+    fun mismatchedService(query: String, alias: String, name: String): Boolean {
+        if (query == alias || query == name || query in alias || query in name || alias in cues) return false
+        val label = alias + name
+        if (specializedService.findAll(query).any { it.value !in label }) return true
+        if (venue.containsMatchIn(label) && retail.containsMatchIn(query)) return true
+        // A short, competing POI needs more than a single shared character.
+        return query.length in 3..6 && facility.containsMatchIn(query) &&
+            !request.containsMatchIn(query) && !descriptive.containsMatchIn(query) &&
+            query.windowed(2).none { it in alias || it in name }
+    }
+
+    // Require the two name views to support the same winner, without extra inference.
+    fun consensus(query: String, places: Map<String, String>, raw: Map<String, Double>,
+                  scores: Map<String, Double>): Map<String, Double> {
+        if (query.length < 4 || scores.values.any { it >= 0.65 } || !request.containsMatchIn(query) ||
+            adjacent.containsMatchIn(query) || business.containsMatchIn(query) ||
+            facility.containsMatchIn(query) && !query.endsWith("店") && !query.endsWith("馆")) return scores
+        val rows = places.mapNotNull { (a, d) ->
+            val left = raw[a] ?: return@mapNotNull null
+            val right = raw[d] ?: return@mapNotNull null
+            Triple(a, d, 0.65 * maxOf(left, right) + 0.35 * minOf(left, right))
+        }.sortedByDescending { it.third }.distinctBy { it.second }
+        if (rows.size < 2) return scores
+        val (alias, name, score) = rows.first()
+        if (alias in cues || alias == name || mismatchedService(query, alias, name) ||
+            competing(query, alias, name) || incompatible(query, alias, name)) return scores
+        val lead = score - rows[1].third
+        val left = raw.getValue(alias)
+        val right = raw.getValue(name)
+        val runnerUp = places.filterValues { it != name }.entries.maxOf {
+            maxOf(raw[it.key] ?: -1.0, raw[it.value] ?: -1.0)
+        }
+        if (maxOf(left, right) - runnerUp < 0.035) return scores
+        val bothLead = rows.drop(1).all { left > raw.getValue(it.first) && right > raw.getValue(it.second) }
+        val common = query.any { it !in generic && (it in alias || it in name) }
+        if (minOf(left, right) < 0.43 || score < 0.505 || lead < 0.06 ||
+            (!bothLead && !(common && lead >= 0.10))) return scores
+        return scores + ((if (left >= right) alias else name) to (0.65 + lead * 0.05))
+    }
 }

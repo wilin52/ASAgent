@@ -72,7 +72,7 @@ internal class PowerMeasurement(private val app: Context) {
         val start = sample()
         val points = mutableListOf(start)
         val sampler = launch(Dispatchers.IO) {
-            val interval = if (targetMs == 20000L) 250L else 500L
+            val interval = if (targetMs >= 20000L) 250L else 500L
             var next = start.ms + interval
             while (isActive) {
                 delay((next - SystemClock.elapsedRealtime()).coerceAtLeast(1))

@@ -1,15 +1,32 @@
 {
-  "scenario": "hosted-api36-x86_64-time-ridecode-20-warm-v2",
+  "scenario": "hosted-api36-x86_64-time-ridecode-20-abba-v3",
   "tolerance": 0.5,
   "metricsUs": {
-    "elapsedP95": 292544,
-    "processingP95": 209270,
-    "processingP50": 88645,
-    "snapshotP95": 20283,
-    "dispatchP95": 51520,
-    "contextP95": 64896
+    "elapsedP95": 242225,
+    "processingP95": 155269,
+    "processingP50": 39355,
+    "snapshotP95": 10171,
+    "dispatchP95": 32644,
+    "contextP95": 40060
   },
-  "source": "https://github.com/wilin52/ASAgent/actions/runs/52874588400",
   "rounds": 5,
-  "relativeTolerance": 0.5
+  "relativeTolerance": 0.5,
+  "referenceRuns": {
+    "52876420871": {
+      "elapsedP95": 158477,
+      "processingP95": 85361,
+      "processingP50": 30654,
+      "snapshotP95": 6235,
+      "dispatchP95": 28051,
+      "contextP95": 23519
+    },
+    "52877595080": {
+      "elapsedP95": 242225,
+      "processingP95": 155269,
+      "processingP50": 39355,
+      "snapshotP95": 10171,
+      "dispatchP95": 32644,
+      "contextP95": 40060
+    }
+  }
 }

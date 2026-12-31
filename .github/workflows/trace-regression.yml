@@ -3,7 +3,7 @@ name: Android Trace regression
 on:
   pull_request:
   push:
-    branches: [main, master, ci/trace-phase12, ci/trace-phase13]
+    branches: [main, master, ci/trace-phase12, ci/trace-phase13, ci/trace-phase14]
   workflow_dispatch:
 
 permissions:
@@ -80,8 +80,8 @@ jobs:
           cp -R third_party/llama.cpp/examples trace-reference/third_party/llama.cpp/
           cd trace-reference
           ./gradlew -PisolatedBench -PtraceOnly :app:assembleDebug --console=plain
-      - name: Run paired 100-task Trace suites
-        timeout-minutes: 16
+      - name: Run order-balanced Trace suites
+        timeout-minutes: 23
         run: |
           mkdir -p build/reports/trace
           export ANDROID_SERIAL=emulator-5554
@@ -101,10 +101,19 @@ jobs:
           done
           adb shell input keyevent 82
           sleep 30
-          python3 scripts/trace_regression.py --trace-only --reference-app trace-reference
-          adb uninstall com.wilin.asagent.bench.test
-          adb uninstall com.wilin.asagent.bench
-          python3 scripts/trace_regression.py --trace-only --compare-hosted
+          for slot in a1 b1 b2 a2; do
+            if [[ "$slot" == a* ]]; then
+              mode=(--reference-app trace-reference)
+            else
+              mode=(--compare-hosted)
+            fi
+            python3 scripts/trace_regression.py --trace-only --slot "$slot" "${mode[@]}"
+            if [[ "$slot" != a2 ]]; then
+              adb uninstall com.wilin.asagent.bench.test
+              adb uninstall com.wilin.asagent.bench
+              sleep 5
+            fi
+          done
       - name: Publish regression diagnostics
         if: always()
         uses: actions/upload-artifact@v6

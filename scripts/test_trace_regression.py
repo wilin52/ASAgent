@@ -1,6 +1,6 @@
 import json
 import unittest
-from trace_regression import HOSTED, check_report, compare_hosted
+from trace_regression import balanced_comparison, HOSTED, check_report, compare_hosted
 
 
 def fixture(factor):
@@ -31,3 +31,16 @@ class TraceTest(unittest.TestCase):
             check_report(fixture(1.51), HOSTED)
         with self.assertRaises(RuntimeError):
             compare_hosted(fixture(1), dict(fixture(1), sdk=37))
+
+    def test_balanced_order_and_noise(self):
+        rows = balanced_comparison([fixture(1), fixture(.8), fixture(.6), fixture(.4)])
+        self.assertTrue(all(r["unstable"] and not r["regression"] for r in rows.values()))
+        rows = balanced_comparison([fixture(.5), fixture(.8), fixture(.9), fixture(.5)])
+        self.assertTrue(all(r["regression"] for r in rows.values()))
+        with self.assertRaises(RuntimeError):
+            balanced_comparison([fixture(1)] * 3)
+
+    def test_caps_use_only_historical_reference_runs(self):
+        profile = json.loads(HOSTED.read_text())
+        for key, ref in profile["metricsUs"].items():
+            self.assertEqual(ref, max(r[key] for r in profile["referenceRuns"].values()))

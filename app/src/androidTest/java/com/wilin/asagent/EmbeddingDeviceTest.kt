@@ -19,6 +19,8 @@ class EmbeddingDeviceTest {
         val digest = java.security.MessageDigest.getInstance("SHA-256")
         val frozen = app.assets.open("place_holdout.json").use { digest.digest(it.readBytes()) }
         check(frozen.joinToString("") { "%02x".format(it) } == "ac5aba5e3033d461e68ffe27eb30ea4149b3085565a2738a5c415f8ad8054997")
+        val blind = app.assets.open("place_blind.json").use { digest.digest(it.readBytes()) }
+        check(blind.joinToString("") { "%02x".format(it) } == "2e57e880e582a55d89915ce3a73430d52cc71ae609d83a3bcd303a64db58fc91")
         val model = File(app.cacheDir, "bge.gguf")
         assumeTrue(model.isFile)
         val engine = EmbeddingEngine(app)

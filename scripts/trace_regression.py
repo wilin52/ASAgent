@@ -75,6 +75,46 @@ def publish_comparison(reference, candidate):
         raise RuntimeError("Paired regression: " + str(errors))
 
 
+def balanced_comparison(reports):
+    # Two matched runs, with the execution order reversed for the second pair.
+    if len(reports) != 4:
+        raise RuntimeError("Expected reference, candidate, candidate, reference")
+    a, b, c, d = reports
+    first, _ = compare_hosted(a, b)
+    second, _ = compare_hosted(d, c)
+    if a["device"] != d["device"]:
+        raise RuntimeError("Device changed between pairs")
+    result = {}
+    tolerance = json.loads(HOSTED.read_text())["relativeTolerance"]
+    for name, left in first.items():
+        right = second[name]
+        before = (left["referenceUs"] + right["referenceUs"]) / 2
+        after = (left["candidateUs"] + right["candidateUs"]) / 2
+        ratios = [x["candidateUs"] / x["referenceUs"] for x in (left, right)]
+        noise = max(x[key+"MadUs"] / x[key+"Us"] for x in (left, right)
+                    for key in ("reference", "candidate"))
+        drift = max(left["referenceUs"], right["referenceUs"]) / min(left["referenceUs"], right["referenceUs"])
+        unstable = noise > .25 or drift > 1.5 or max(ratios) / min(ratios) > 1.5 or after < before * .5
+        result[name] = dict(referenceUs=before, candidateUs=after, limitUs=int(before * (1+tolerance)),
+                            ratios=ratios, maxRelativeMad=noise, referenceDrift=drift,
+                            unstable=unstable, regression=after > before * (1+tolerance),
+                            pairs=[left, right])
+    return result
+
+
+def publish_balanced():
+    rows = balanced_comparison([json.loads((OUTPUT / (key + "-trace.json")).read_text())
+                                for key in ("a1", "b1", "b2", "a2")])
+    (OUTPUT / "comparison.json").write_text(json.dumps(rows, indent=2))
+    for key, row in rows.items():
+        level = "error" if row["regression"] else "warning" if row["unstable"] else "notice"
+        print(f"::{level}::Trace {key} reference {row['referenceUs']} us candidate {row['candidateUs']} us "
+              f"relative MAD {row['maxRelativeMad']:.3f} reference drift {row['referenceDrift']:.2f} "
+              f"ratios {row['ratios'][0]:.2f}/{row['ratios'][1]:.2f}")
+    if any(r["regression"] for r in rows.values()):
+        raise RuntimeError("Order-balanced regression")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--trace-only", action="store_true", help="Build isolated Kotlin-only emulator APKs")
@@ -83,7 +123,11 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--reference-app", type=Path, help="Measure a prebuilt reference app with the current test APK")
     mode.add_argument("--compare-hosted", action="store_true", help="Require both the API 36 cap and a paired comparison")
+    parser.add_argument("--slot", choices=("a1", "b1", "b2", "a2"))
     args = parser.parse_args()
+    if args.slot and (args.slot.startswith("a") != bool(args.reference_app) or
+                      args.slot.startswith("b") != args.compare_hosted):
+        parser.error("A slots require the fixed reference and B slots the candidate")
     hosted = args.reference_app is not None or args.compare_hosted
     profile = HOSTED if hosted else BASELINE
     if args.check:
@@ -98,6 +142,8 @@ def main():
     device = [adb, "-s", args.serial]
     OUTPUT.mkdir(parents=True, exist_ok=True)
     prefix = "reference-" if args.reference_app else ""
+    if args.slot:
+        prefix = args.slot + "-"
     path = OUTPUT / (prefix + "trace.json")
     path.write_text('{"status":"running"}')
     flags = ["-PtraceOnly"] if args.trace_only else []
@@ -136,7 +182,9 @@ def main():
     if run.returncode or not re.search(r"(?m)^OK \(1 test\)", run.stdout):
         raise RuntimeError("Instrumentation failed")
     check_report(report, profile)
-    if args.compare_hosted:
+    if args.slot == "a2":
+        publish_balanced()
+    elif args.compare_hosted and not args.slot:
         publish_comparison(json.loads((OUTPUT / "reference-trace.json").read_text()), report)
 
 

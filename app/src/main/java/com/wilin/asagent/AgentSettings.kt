@@ -43,7 +43,7 @@ internal fun MemorySettings(agent: AgentViewModel) {
         OutlinedButton(enabled = ready, onClick = { agent.configureEmbedding(null, download = true) }) {
             Text("下载并替换为 BGE 中文 Q8 · 26.5 MB")
         }
-        Text("含固定集、90 条扩展、186 条跨类别和 100 条独立验证样例，不读取个人地点。功耗对照约 20 秒，请保持前台、亮度稳定，建议拔掉充电线。")
+        Text("含固定集、90 条扩展、286 条跨类别和 80 条独立验证样例，不读取个人地点。功耗对照约 20 秒，请保持前台、亮度稳定，建议拔掉充电线。")
         Row {
             OutlinedButton(enabled = ready, onClick = { agent.measureEmbedding(false) }) { Text("召回评测") }
             TextButton(enabled = ready, onClick = { agent.measureEmbedding(true) }) { Text("召回与功耗实测") }
@@ -58,7 +58,7 @@ internal fun MemorySettings(agent: AgentViewModel) {
         }
         OutlinedButton(enabled = ready, onClick = {
             agent.measureEmbedding(true, rounds = 3, compareThreads = true)
-        }) { Text("单线程与双线程对照 · 约 205 秒") }
+        }) { Text("单线程与双线程对照 · 约 300 秒") }
         val threshold by agent.embeddings.threshold.collectAsStateWithLifecycle()
         Text("描述性查询阈值 $threshold · 短地名向量门槛至少 0.75，校准后结合地点用途排序。校准只使用内置样例，按模型保存。")
         Row {

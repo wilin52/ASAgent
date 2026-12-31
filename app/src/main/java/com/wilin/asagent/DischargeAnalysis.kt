@@ -18,10 +18,10 @@ internal object DischargeAnalysis {
     fun analyze(points: List<BatteryPoint>, targetMs: Long = 10000L): Discharge {
         if (points.size < 2) return Discharge("采样不足")
         val duration = points.last().ms - points.first().ms
-        val precise = targetMs == 20000L
+        val precise = targetMs >= 20000L
         val gapLimit = if (precise) 750L else 1500L
         if (duration !in (targetMs - 500)..(targetMs + 2000) ||
-            (precise && points.size < 73) ||
+            (precise && points.size < 1 + targetMs * 9 / 2500) ||
             points.zipWithNext().any { (a,b) -> b.ms - a.ms !in 0..gapLimit })
             return Discharge("采样间隔异常，请保持前台重测")
         if (points.any { it.plugged != 0 || !it.discharging }) return Discharge("未持续断电放电")

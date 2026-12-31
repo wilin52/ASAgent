@@ -63,7 +63,7 @@ internal object ThreadComparison {
                     if (savings.zip(secondary).any { (a, b) -> a * b <= 0 }) {
                         append("\n计量通道方向不一致，不能判定稳定节能")
                     }
-                } else if (pairs.any { it.first.loaded.targetMs == 20000L }) {
+                } else if (pairs.any { it.first.loaded.targetMs >= 20000L }) {
                     append("\n双通道复核不足，不能判定稳定节能")
                 }
             }
@@ -80,7 +80,7 @@ internal object ThreadComparison {
                 val label = "第${i + 1}轮 " + if (threads == 0) "空闲" else "$threads 线程"
                 progress("$label · 请保持前台与断电状态")
                 delay(2000)
-                val window = if (threads == 0) meter.window(record, 20000L) else meter.window(record, 20000L) {
+                val window = if (threads == 0) meter.window(record, ChannelAlignment.WINDOW_MS) else meter.window(record, ChannelAlignment.WINDOW_MS) {
                     val policy = PowerOptimizer.policy(app)
                     check(!policy.hot && !policy.lowMemory) { "高热或内存紧张，停止测试" }
                     infer(threads)
@@ -89,6 +89,7 @@ internal object ThreadComparison {
                 window
             }
         }
-        return summarize(results) + "\n" + details.joinToString("\n")
+        return summarize(results) + "\n完整电量计区间复核（电荷差 / 积分）" +
+            ChannelAlignment.summary(results) + "\n" + details.joinToString("\n")
     }
 }

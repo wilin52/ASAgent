@@ -1,4 +1,4 @@
-"""Independently audit a three-round 20 s CSV. No raw records are uploaded."""
+"""Independently audit a three-round 20 or 30 s CSV. No raw records are uploaded."""
 import argparse
 import csv
 import itertools
@@ -7,7 +7,7 @@ from pathlib import Path
 ORDER = [0, 2, 1, 1, 0, 2, 2, 1, 0]
 
 
-def inspect(rows, index):
+def inspect(rows, index, target):
     threads = ORDER[index]
     if any(int(p["threads"]) != threads or int(p["round"]) != index // 3 + 1 for p in rows):
         raise ValueError(f"Unexpected condition in window {index}")
@@ -17,7 +17,7 @@ def inspect(rows, index):
     times = [int(p["ms"]) for p in rows]
     gaps = [b-a for a, b in zip(times, times[1:])]
     duration = times[-1] - times[0]
-    valid = (19500 <= duration <= 22000 and len(rows) >= 73 and
+    valid = (target - 500 <= duration <= target + 2000 and len(rows) >= 1 + target * 9 // 2500 and
              min(gaps) >= 0 and max(gaps) <= 750 and
              all(p["plugged"] == "0" and p["discharging"] == "true" for p in rows))
     print(index + 1, threads, len(rows), duration, max(gaps, default=0), min(batches), end=" ")
@@ -41,20 +41,70 @@ def inspect(rows, index):
     return 0.5 <= ratio <= 2.0
 
 
-def audit(path):
+def aligned(rows):
+    edges = [i for i in range(1, len(rows)) if rows[i]["chargeUah"] != rows[i-1]["chargeUah"]]
+    if len(edges) < 3:
+        return None
+    segment = rows[edges[0]:edges[-1]+1]
+    def elapsed(samples):
+        return int(samples[-1]["ms"]) - int(samples[0]["ms"])
+    span = elapsed(segment)
+    if span < 15000:
+        return None
+    def avg(value):
+        return sum((value(a) + value(b)) * (int(b["ms"]) - int(a["ms"])) / 2
+                   for a, b in zip(segment, segment[1:])) / span
+    drop = int(segment[0]["chargeUah"]) - int(segment[-1]["chargeUah"])
+    gauge = drop * avg(lambda p: int(p["voltageMv"])) * 3.6 / span
+    current = abs(avg(lambda p: int(p["voltageMv"]) * int(p["currentUa"]) / 1e6))
+    return gauge, current, elapsed(rows), int(rows[0]["batches"])
+
+
+def paired(groups, valid):
+    from statistics import median
+    errors = []
+    directions = []
+    for i in range(0, 9, 3):
+        if not all(valid[i:i+3]):
+            continue
+        data = {ORDER[k]: aligned(rows) for k, rows in groups[i:i+3]}
+        if any(v is None for v in data.values()):
+            print(i//3+1, "insufficient gauge updates")
+            continue
+        deviation = [abs(current / gauge - 1) for gauge, current, _, _ in data.values()]
+        errors.extend(deviation)
+        def saving(k):
+            def cost(t):
+                return (data[t][k] - data[0][k]) * data[t][2] / data[t][3]
+            a, b = cost(1), cost(2)
+            return 100 * (1 - a/b) if min(a, b) > 0 else None
+        a, b = saving(0), saving(1)
+        print("round", i//3+1, "max relative error", round(max(deviation), 4), "savings %", a, b)
+        if a is not None and b is not None:
+            directions.append(max(deviation) <= .2 and a*b > 0)
+    if errors:
+        print("median relative error", round(median(errors), 4))
+    print("aligned and same sign", sum(directions), "/ 3, comparable", len(directions))
+
+
+def audit(path, target=20000):
     with path.open() as source:
         groups = [(int(k), list(g)) for k, g in itertools.groupby(csv.DictReader(source), lambda p: p["window"])]
     if [k for k, _ in groups] != list(range(9)):
         raise ValueError("Expected nine ordered windows")
     print("window threads samples ms maxGapMs batches dropUAh integratedUAh ratio counterUpdates")
-    valid = [inspect(rows, i) for i, rows in groups]
+    valid = [inspect(rows, i, target) for i, rows in groups]
     complete = sum(all(valid[i:i+3]) for i in (0, 3, 6))
     print(f"Complete current/charge comparisons: {complete}/3")
+    if target == 30000:
+        paired(groups, valid)
     return complete
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv", type=Path)
-    if audit(parser.parse_args().csv) < 2:
+    parser.add_argument("--seconds", type=int, choices=(20, 30), default=20)
+    args = parser.parse_args()
+    if audit(args.csv, args.seconds * 1000) < 2:
         raise SystemExit(1)
