@@ -25,6 +25,14 @@ internal object ThreadComparison {
             append("有效三窗对照 ${pairs.size}/${rounds.size} · 整机估计，反向积分置信度低")
             if (pairs.size < 2) {
                 append("\n有效轮次不足，不判断节能效果")
+                for (threads in 1..2) {
+                    val durations = rounds.map { it.getValue(threads) }
+                        .filter { it.batches > 0 && it.durationMs > 0 }
+                        .map { it.durationMs.toDouble() / it.batches }
+                    if (durations.isNotEmpty()) {
+                        append("\n$threads 线程 · 仅计时 %.1f ms/批".format(PowerComparison.median(durations)))
+                    }
+                }
                 return@buildString
             }
             for (threads in 1..2) {

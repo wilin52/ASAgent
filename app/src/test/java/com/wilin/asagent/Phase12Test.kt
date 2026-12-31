@@ -10,6 +10,20 @@ class Phase12Test {
         assertTrue(report.endsWith("95.0%"))
     }
 
+    @Test fun separatesTimingFromPower() {
+        fun window(plugged: Int, batches: Int, current: Int) = PowerWindow(
+            List(21) { i -> BatteryPoint(i * 500L, plugged, plugged == 0, 300, 4000,
+                -current - i, null, null) }, batches, "")
+        fun round(plugged: Int) = mapOf(0 to window(plugged, 0, 100000),
+            1 to window(plugged, 10, 200000), 2 to window(plugged, 15, 300000))
+        val connected = ThreadComparison.summarize(List(3) { round(1) })
+        assertTrue(connected.contains("仅计时"))
+        assertFalse(connected.contains("节能率"))
+        val valid = ThreadComparison.summarize(listOf(round(0), round(1), round(0)))
+        assertTrue(valid.contains("2/3"))
+        assertTrue(valid.contains("节能率中位数 %.1f%%".format(25.0)))
+    }
+
     @Test fun rotatesConditions() {
         val rows = List(3) { ThreadComparison.order(it) }
         for (i in 0..2) {
