@@ -21,6 +21,8 @@ class EmbeddingDeviceTest {
         check(frozen.joinToString("") { "%02x".format(it) } == "ac5aba5e3033d461e68ffe27eb30ea4149b3085565a2738a5c415f8ad8054997")
         val blind = app.assets.open("place_blind.json").use { digest.digest(it.readBytes()) }
         check(blind.joinToString("") { "%02x".format(it) } == "2e57e880e582a55d89915ce3a73430d52cc71ae609d83a3bcd303a64db58fc91")
+        val probe = app.assets.open("place_probe.json").use { digest.digest(it.readBytes()) }
+        check(probe.joinToString("") { "%02x".format(it) } == "2932a8c3a4871a6ec5a7badb95d08dc7467f36e51016383b2ed79ac913f295fa")
         val model = File(app.cacheDir, "bge.gguf")
         assumeTrue(model.isFile)
         val engine = EmbeddingEngine(app)
@@ -34,7 +36,7 @@ class EmbeddingDeviceTest {
         val size = if (compare) 3 else 2
         val mode = if (compare) "threads" else "load"
         val csv = File(app.filesDir, "samples.csv")
-        if (power) csv.writeText("window,round,$mode,ms,plugged,discharging,temp,voltageMv,currentUa,chargeUah,energyNwh,batches\n")
+        if (power) csv.writeText("window,round,$mode,ms,plugged,discharging,temp,voltageMv,currentUa,chargeUah,energyNwh,batches,completed\n")
         val runner = InstrumentationRegistry.getInstrumentation()
         val screen = if (power && compare) runner.startActivitySync(
             Intent(app, ComponentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -69,7 +71,7 @@ class EmbeddingDeviceTest {
                     else ((i % 2 == 1) != (i / 2 % 2 == 1)).toString()
                 csv.appendText(samples.joinToString("\n", postfix = "\n") {
                     listOf(i, i / size + 1, value, it.ms, it.plugged, it.discharging, it.temp, it.voltageMv,
-                        it.currentUa, it.chargeUah, it.energyNwh, batches).joinToString(",")
+                        it.currentUa, it.chargeUah, it.energyNwh, batches, it.completed).joinToString(",")
                 })
                 output.writeText("已记录 $count/${rounds * size} 窗口")
             }.run(power, calibrate = true, rounds = rounds, compareThreads = compare) { progress ->

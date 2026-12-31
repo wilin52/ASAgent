@@ -4,7 +4,7 @@ internal data class CalibrationScore(val threshold: Double, val first: Int, val 
 
 internal object ThresholdCalibration {
     const val DEFAULT = 0.75
-    const val VERSION = "places-v7"
+    const val VERSION = "places-v8"
     val grid = listOf(0.55, 0.575, 0.60, 0.625, 0.65, 0.675, 0.70, 0.725, DEFAULT, 0.80, 0.85)
 
     // Keep the existing false-positive budget. Prefer a stricter threshold on ties.
@@ -26,7 +26,8 @@ internal object ThresholdCalibration {
     }
 
     fun combine(query: String, base: Map<String, Double>, raw: Map<String, Double>, calibrated: Double, enrich: Boolean = true,
-                places: Map<String, String> = emptyMap(), strict: Boolean = true, actions: Boolean = true, consensus: Boolean = true): Map<String, Double> {
+                places: Map<String, String> = emptyMap(), strict: Boolean = true, actions: Boolean = true, consensus: Boolean = true,
+                focused: Map<String, Double> = emptyMap()): Map<String, Double> {
         val threshold = effective(query, calibrated)
         val scores = raw.mapValues { (name, score) ->
             val adjusted = when {
@@ -41,6 +42,8 @@ internal object ThresholdCalibration {
         val rescued = PlaceEvidence.rescue(query, places, fused, raw, calibrated, strict)
         if (!strict || !actions) return rescued
         val actionScores = PlaceEvidence.actionRescue(query, places, raw, rescued)
-        return if (consensus) PlaceEvidence.consensus(query, places, raw, actionScores) else actionScores
+        if (!consensus) return actionScores
+        val agreed = PlaceEvidence.consensus(query, places, raw, actionScores)
+        return PlaceEvidence.rerank(query, places, raw, focused, agreed)
     }
 }

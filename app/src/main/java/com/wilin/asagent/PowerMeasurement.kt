@@ -69,33 +69,34 @@ internal class PowerMeasurement(private val app: Context) {
 
     suspend fun window(record: (List<BatteryPoint>, Int) -> Unit = { _, _ -> }, targetMs: Long = 10000L, load: (suspend () -> Unit)? = null): PowerWindow = coroutineScope {
         val before = rails()
-        val start = sample()
+        val completed = java.util.concurrent.atomic.AtomicInteger()
+        val start = sample().copy(completed = 0)
         val points = mutableListOf(start)
         val sampler = launch(Dispatchers.IO) {
             val interval = if (targetMs >= 20000L) 250L else 500L
             var next = start.ms + interval
             while (isActive) {
                 delay((next - SystemClock.elapsedRealtime()).coerceAtLeast(1))
-                val point = sample()
+                val point = sample().copy(completed = completed.get())
                 points.add(point)
                 // Skip missed ticks instead of generating back-to-back samples.
                 next += ((point.ms - next).coerceAtLeast(0) / interval + 1) * interval
             }
         }
         val cpu = Process.getElapsedCpuTime()
-        var batches = 0
         try {
             if (load == null) delay(targetMs)
             else while (SystemClock.elapsedRealtime() - start.ms < targetMs) {
                 ensureActive()
                 load()
-                batches++
+                completed.incrementAndGet()
             }
         } finally {
             sampler.cancelAndJoin()
         }
         val cpuMs = Process.getElapsedCpuTime() - cpu
-        points.add(sample())
+        val batches = completed.get()
+        points.add(sample().copy(completed = batches))
         val elapsed = points.last().ms - start.ms
         val after = rails()
         val railPower = before.mapNotNull { (name, a) ->

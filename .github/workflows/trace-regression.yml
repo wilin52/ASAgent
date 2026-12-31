@@ -3,7 +3,7 @@ name: Android Trace regression
 on:
   pull_request:
   push:
-    branches: [main, master, ci/trace-phase12, ci/trace-phase13, ci/trace-phase14]
+    branches: [main, master, ci/trace-phase12, ci/trace-phase13, ci/trace-phase14, ci/trace-phase15]
   workflow_dispatch:
 
 permissions:
@@ -30,7 +30,7 @@ jobs:
           sparse-checkout: examples/llama.android/lib
       - uses: actions/checkout@v5
         with:
-          ref: 8e6f1ae8ecc44599a9dd9bcd8ec9f990cb6f77ca
+          ref: 3d4d4d73ef8333c2d15302cd4b513326c762f92c
           path: trace-reference
           persist-credentials: false
       - name: Apply project JNI and Kotlin changes
@@ -126,6 +126,10 @@ jobs:
               echo "::warning::Persistent noise. Do not use this run for calibration."
             fi
           done
+          adb install -t app/build/outputs/apk/debug/app-debug.apk
+          adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell am instrument -w -e class com.wilin.asagent.TaskRepositoryDeviceTest com.wilin.asagent.bench.test/androidx.test.runner.AndroidJUnitRunner | tee build/reports/trace/recovery.txt
+          grep -Fq "OK (1 test)" build/reports/trace/recovery.txt
       - name: Publish regression diagnostics
         if: always()
         uses: actions/upload-artifact@v6

@@ -4,7 +4,8 @@ import kotlin.math.abs
 
 internal data class BatteryPoint(
     val ms: Long, val plugged: Int, val discharging: Boolean, val temp: Int,
-    val voltageMv: Int, val currentUa: Int?, val chargeUah: Int?, val energyNwh: Long?
+    val voltageMv: Int, val currentUa: Int?, val chargeUah: Int?, val energyNwh: Long?,
+    val completed: Int? = null
 ) {
     val mw: Double? get() = currentUa?.takeIf {
         it != 0 && it != Int.MIN_VALUE && voltageMv in 2000..10000

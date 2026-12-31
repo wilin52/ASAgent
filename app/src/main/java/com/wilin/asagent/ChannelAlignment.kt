@@ -4,8 +4,8 @@ import kotlin.math.abs
 
 /** Compare only complete fuel-gauge intervals inside a stable load window. */
 internal object ChannelAlignment {
-    const val WINDOW_MS = 30000L
-    data class Reading(val gaugeMw: Double, val integratedMw: Double, val spanMs: Long) {
+    const val WINDOW_MS = 45000L
+    data class Reading(val gaugeMw: Double, val integratedMw: Double, val spanMs: Long, val completed: Int?) {
         val error get() = abs(integratedMw / gaugeMw - 1)
     }
 
@@ -15,7 +15,11 @@ internal object ChannelAlignment {
                 it.mw == null || it.discharging.not() || it.plugged != 0 }) return null
         if (points.any { (it.currentUa!! > 0) != (points.first().currentUa!! > 0) }) return null
         val edges = (1 until points.size).filter { points[it].chargeUah!! < points[it - 1].chargeUah!! }
-        if (edges.size < 3) return null
+        val precise = window.targetMs == WINDOW_MS
+        if (edges.size < (if (precise) 4 else 3)) return null
+        if (precise && (points.first().completed != 0 || points.last().completed != window.batches ||
+            points.zipWithNext().any { (a, b) -> a.completed == null || b.completed == null ||
+                b.completed < a.completed })) return null
         val segment = points.subList(edges.first(), edges.last() + 1)
         val span = segment.last().ms - segment.first().ms
         if (span < window.targetMs / 2) return null
@@ -26,7 +30,9 @@ internal object ChannelAlignment {
         val integral = segment.zipWithNext().sumOf { (a, b) ->
             (a.mw!! + b.mw!!) * 0.5 * (b.ms - a.ms)
         } / span
-        return Reading(drop * volts * 3.6 / span, abs(integral), span)
+        val completed = if (precise) segment.last().completed!! - segment.first().completed!! else null
+        if (window.batches > 0 && completed == 0) return null
+        return Reading(drop * volts * 3.6 / span, abs(integral), span, completed)
     }
 
     fun summary(rounds: List<Map<Int, PowerWindow>>): String = buildString {
@@ -46,7 +52,10 @@ internal object ChannelAlignment {
                 fun cost(t: Int): Double {
                     val w = row.getValue(t)
                     if (w.batches <= 0) return Double.NaN
-                    return (power(data.getValue(t)) - power(data.getValue(0))) * w.durationMs / w.batches
+                    val reading = data.getValue(t)
+                    val msPerBatch = if (reading.completed != null) reading.spanMs.toDouble() / reading.completed
+                        else w.durationMs.toDouble() / w.batches
+                    return (power(reading) - power(data.getValue(0))) * msPerBatch
                 }
                 val a = cost(1)
                 val b = cost(2)
@@ -54,6 +63,9 @@ internal object ChannelAlignment {
             }
             val gauge = saving { it.gaugeMw }
             val current = saving { it.integratedMw }
+            if (data.getValue(1).completed != null) {
+                append("\n单/双线程区间批数 ${data.getValue(1).completed}/${data.getValue(2).completed}")
+            }
             append("\n第${i+1}轮 · 最大偏差 %.1f%%".format(maxError * 100))
             if (gauge != null && current != null) {
                 complete++
@@ -63,7 +75,7 @@ internal object ChannelAlignment {
         }
         if (errors.isNotEmpty()) append("\n对齐偏差中位数 %.1f%%".format(100 * PowerComparison.median(errors)))
         append("\n可比 $complete/${rounds.size} · 同向且偏差≤20% ${agreement.size}/${rounds.size}")
-        if (agreement.size < 2 || agreement.distinct().size != 1 || agreement.size != complete)
+        if (agreement.size < 2 || agreement.distinct().size != 1 || agreement.size != rounds.size)
             append(" · 不判定稳定节能")
     }
 }

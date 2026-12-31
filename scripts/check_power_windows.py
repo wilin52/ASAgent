@@ -1,4 +1,4 @@
-"""Independently audit a three-round 20 or 30 s CSV. No raw records are uploaded."""
+"""Independently audit a three-round 20, 30 or 45 s CSV. No raw records are uploaded."""
 import argparse
 import csv
 import itertools
@@ -41,15 +41,15 @@ def inspect(rows, index, target):
     return 0.5 <= ratio <= 2.0
 
 
-def aligned(rows):
+def aligned(rows, target=30000):
     edges = [i for i in range(1, len(rows)) if rows[i]["chargeUah"] != rows[i-1]["chargeUah"]]
-    if len(edges) < 3:
+    if len(edges) < (4 if target == 45000 else 3):
         return None
     segment = rows[edges[0]:edges[-1]+1]
     def elapsed(samples):
         return int(samples[-1]["ms"]) - int(samples[0]["ms"])
     span = elapsed(segment)
-    if span < 15000:
+    if span < target / 2:
         return None
     def avg(value):
         return sum((value(a) + value(b)) * (int(b["ms"]) - int(a["ms"])) / 2
@@ -57,17 +57,25 @@ def aligned(rows):
     drop = int(segment[0]["chargeUah"]) - int(segment[-1]["chargeUah"])
     gauge = drop * avg(lambda p: int(p["voltageMv"])) * 3.6 / span
     current = abs(avg(lambda p: int(p["voltageMv"]) * int(p["currentUa"]) / 1e6))
+    if target == 45000:
+        counts = [int(r["completed"]) for r in rows]
+        if counts[0] != 0 or counts[-1] != int(rows[0]["batches"]) or sorted(counts) != counts:
+            raise ValueError("Invalid batch progress")
+        completed = counts[edges[-1]] - counts[edges[0]]
+        if counts[-1] and not completed:
+            return None
+        return gauge, current, span, completed
     return gauge, current, elapsed(rows), int(rows[0]["batches"])
 
 
-def paired(groups, valid):
+def paired(groups, valid, target):
     from statistics import median
     errors = []
     directions = []
     for i in range(0, 9, 3):
         if not all(valid[i:i+3]):
             continue
-        data = {ORDER[k]: aligned(rows) for k, rows in groups[i:i+3]}
+        data = {ORDER[k]: aligned(rows, target) for k, rows in groups[i:i+3]}
         if any(v is None for v in data.values()):
             print(i//3+1, "insufficient gauge updates")
             continue
@@ -96,15 +104,15 @@ def audit(path, target=20000):
     valid = [inspect(rows, i, target) for i, rows in groups]
     complete = sum(all(valid[i:i+3]) for i in (0, 3, 6))
     print(f"Complete current/charge comparisons: {complete}/3")
-    if target == 30000:
-        paired(groups, valid)
+    if target >= 30000:
+        paired(groups, valid, target)
     return complete
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv", type=Path)
-    parser.add_argument("--seconds", type=int, choices=(20, 30), default=20)
+    parser.add_argument("--seconds", type=int, choices=(20, 30, 45), default=20)
     args = parser.parse_args()
     if audit(args.csv, args.seconds * 1000) < 2:
         raise SystemExit(1)

@@ -178,12 +178,15 @@ internal class EmbeddingEngine(private val app: Context? = null) {
                     try {
                         loadThreshold(file)
                         val missing = names.filterNot(index::containsKey)
-                        val vectors = encode(file, missing + query, if (efficient.value) 1 else 2)
+                        val focus = if (limit.value < ThresholdCalibration.DEFAULT && places.size >= 2 &&
+                            missing.size < 255 && query !in names) PlaceEvidence.focus(query) else null
+                        val vectors = encode(file, missing + listOfNotNull(query, focus), if (efficient.value) 1 else 2)
                         ensureActive()
                         index = (index + missing.zip(vectors)).filterKeys { it in names }
                         status.value = "GGUF · ${vectors.last().size} 维 · 缓存 ${index.size} 项"
-                        val raw = index.mapValues { cosine(vectors.last(), it.value) }
-                        return@withLock ThresholdCalibration.combine(query, baseline, raw, limit.value, places = places)
+                        val raw = index.mapValues { cosine(vectors[missing.size], it.value) }
+                        val focused = if (focus == null) emptyMap() else index.mapValues { cosine(vectors.last(), it.value) }
+                        return@withLock ThresholdCalibration.combine(query, baseline, raw, limit.value, places = places, focused = focused)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {

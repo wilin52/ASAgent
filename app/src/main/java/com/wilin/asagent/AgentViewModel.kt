@@ -271,7 +271,7 @@ internal class AgentViewModel(application: Application) : AndroidViewModel(appli
         val action = task.intent as? AgentIntent.Action ?: return
         trace.enter("执行前持久化")
         val marked = tasks.markDispatch(task.dispatchKey)
-        if (current.value.id != id || current.value.phase != Phase.READY) return
+        if (current.value !== task) return
         if (!marked) {
             update(Phase.FAILED, "无法保存任务执行状态，已停止操作")
             return

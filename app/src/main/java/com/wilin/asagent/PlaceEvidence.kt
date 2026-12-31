@@ -192,4 +192,42 @@ internal object PlaceEvidence {
             (!bothLead && !(common && lead >= 0.10))) return scores
         return scores + ((if (left >= right) alias else name) to (0.65 + lead * 0.05))
     }
+
+    private val event = Regex("(作品展|艺术展|主题展|展览会|博览会|展销会|音乐节|比赛现场|发布会|交易会|展览|展区|特展|展)$")
+    private val prefix = Regex("^(?:请|带我|帮我|平时|经常|上次|今天|下班|我|想要|想|要|去|找个|找|可以|给我|约人)+")
+    private val suffix = Regex("(?:的地方|的场所|的场地|的店|的那家店|的铺子|的商店|的场馆|哪里)$")
+
+    fun eventConflict(query: String, alias: String, name: String): Boolean {
+        if (query == alias || query == name || query in alias || query in name) return false
+        return event.containsMatchIn(query) && !event.containsMatchIn(alias) && !event.containsMatchIn(name)
+    }
+
+    fun focus(query: String): String? {
+        if (query.length !in 4..64 || adjacent.containsMatchIn(query) || event.containsMatchIn(query) ||
+            business.containsMatchIn(query) || specializedService.containsMatchIn(query)) return null
+        val core = query.replaceFirst(prefix, "").replaceFirst(suffix, "")
+        return core.takeIf { it.length >= 2 && it != query && it.any { c -> c !in generic } }
+    }
+
+    fun rerank(query: String, places: Map<String, String>, raw: Map<String, Double>,
+               focused: Map<String, Double>, scores: Map<String, Double>): Map<String, Double> {
+        if (focused.isEmpty() || scores.values.any { it >= 0.65 } || focus(query) == null) return scores
+        val rows = places.mapNotNull { (a, d) ->
+            val original = maxOf(raw[a] ?: return@mapNotNull null, raw[d] ?: return@mapNotNull null)
+            val short = maxOf(focused[a] ?: return@mapNotNull null, focused[d] ?: return@mapNotNull null)
+            Triple(a, d, (original + short) / 2)
+        }.sortedByDescending { it.third }.distinctBy { it.second }
+        if (rows.size < 2) return scores
+        val (a, d, best) = rows.first()
+        val margin = best - rows[1].third
+        if (a in cues || best < 0.51 || margin < 0.065 || competing(query, a, d) ||
+            incompatible(query, a, d) || mismatchedService(query, a, d) || eventConflict(query, a, d)) return scores
+        for (view in listOf(raw, focused)) {
+            val top = maxOf(view.getValue(a), view.getValue(d))
+            if (top < 0.46 || rows.drop(1).any {
+                maxOf(view.getValue(it.first), view.getValue(it.second)) > top - 0.025
+            }) return scores
+        }
+        return scores + (a to (0.65 + 0.05 * margin))
+    }
 }
