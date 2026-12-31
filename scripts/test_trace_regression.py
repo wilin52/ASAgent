@@ -1,6 +1,6 @@
 import json
 import unittest
-from trace_regression import balanced_comparison, HOSTED, check_report, compare_hosted
+from trace_regression import quality, balanced_comparison, HOSTED, check_report, compare_hosted
 
 
 def fixture(factor):
@@ -44,3 +44,10 @@ class TraceTest(unittest.TestCase):
         profile = json.loads(HOSTED.read_text())
         for key, ref in profile["metricsUs"].items():
             self.assertEqual(ref, max(r[key] for r in profile["referenceRuns"].values()))
+
+    def test_noise_cannot_override_regression(self):
+        self.assertEqual("stable", quality(balanced_comparison([fixture(1)] * 4)))
+        rows = balanced_comparison([fixture(1), fixture(.8), fixture(.6), fixture(.4)])
+        self.assertEqual("unstable", quality(rows))
+        rows["processingP95"]["regression"] = True
+        self.assertEqual("regression", quality(rows))

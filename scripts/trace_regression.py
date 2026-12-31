@@ -11,6 +11,8 @@ from statistics import median as midpoint
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "app/src/androidTest/assets/trace-baseline.json"
 OUTPUT = ROOT / "build/reports/trace"
+if os.getenv("TRACE_SERIES") in ("initial", "repeat"):
+    OUTPUT = OUTPUT / os.environ["TRACE_SERIES"]
 PACKAGE = "com.wilin.asagent.bench"
 
 
@@ -102,16 +104,32 @@ def balanced_comparison(reports):
     return result
 
 
+def quality(rows):
+    if any(row["regression"] for row in rows.values()):
+        return "regression"
+    return "unstable" if any(row["unstable"] for row in rows.values()) else "stable"
+
+
 def publish_balanced():
     rows = balanced_comparison([json.loads((OUTPUT / (key + "-trace.json")).read_text())
                                 for key in ("a1", "b1", "b2", "a2")])
     (OUTPUT / "comparison.json").write_text(json.dumps(rows, indent=2))
+    state = quality(rows)
+    (OUTPUT / "quality.txt").write_text(state)
+    if os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+            print(f"### ABBA {OUTPUT.name} · {state}", file=summary)
+            print("| Metric | Reference ms | Candidate ms | Relative MAD | Drift |", file=summary)
+            print("|---|---:|---:|---:|---:|", file=summary)
+            for name, row in rows.items():
+                print(f"| {name} | {row['referenceUs']/1000:.3f} | {row['candidateUs']/1000:.3f} | "
+                      f"{row['maxRelativeMad']:.1%} | {row['referenceDrift']:.2f} |", file=summary)
     for key, row in rows.items():
         level = "error" if row["regression"] else "warning" if row["unstable"] else "notice"
-        print(f"::{level}::Trace {key} reference {row['referenceUs']} us candidate {row['candidateUs']} us "
+        print(f"::{level}::{OUTPUT.name} Trace {key} reference {row['referenceUs']} us candidate {row['candidateUs']} us "
               f"relative MAD {row['maxRelativeMad']:.3f} reference drift {row['referenceDrift']:.2f} "
               f"ratios {row['ratios'][0]:.2f}/{row['ratios'][1]:.2f}")
-    if any(r["regression"] for r in rows.values()):
+    if state == "regression":
         raise RuntimeError("Order-balanced regression")
 
 

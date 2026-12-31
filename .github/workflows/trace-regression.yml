@@ -100,18 +100,30 @@ jobs:
             sleep 3
           done
           adb shell input keyevent 82
-          sleep 30
-          for slot in a1 b1 b2 a2; do
-            if [[ "$slot" == a* ]]; then
-              mode=(--reference-app trace-reference)
-            else
-              mode=(--compare-hosted)
-            fi
-            python3 scripts/trace_regression.py --trace-only --slot "$slot" "${mode[@]}"
-            if [[ "$slot" != a2 ]]; then
+          sleep 60
+          for series in initial repeat; do
+            export TRACE_SERIES="$series"
+            for slot in a1 b1 b2 a2; do
+              if [[ "$slot" == a* ]]; then
+                mode=(--reference-app trace-reference)
+              else
+                mode=(--compare-hosted)
+              fi
+              python3 scripts/trace_regression.py --trace-only --slot "$slot" "${mode[@]}"
               adb uninstall com.wilin.asagent.bench.test
               adb uninstall com.wilin.asagent.bench
               sleep 5
+            done
+            state=$(cat "build/reports/trace/$series/quality.txt")
+            if [[ "$state" == stable ]]; then
+              break
+            fi
+            [[ "$state" == unstable ]] || exit 1
+            if [[ "$series" == initial ]]; then
+              echo "::warning::Unstable first series. Repeat ABBA once after settling."
+              sleep 30
+            else
+              echo "::warning::Persistent noise. Do not use this run for calibration."
             fi
           done
       - name: Publish regression diagnostics
