@@ -11,6 +11,9 @@ internal object ThreadComparison {
         else -> listOf(2, 1, 0)
     }
 
+    fun report(comparison: String, similarity: Double, result: String): String =
+        listOf(comparison, "向量最小余弦 %.6f".format(similarity), result).joinToString("\n")
+
     fun summarize(rounds: List<Map<Int, PowerWindow>>): String {
         val pairs = rounds.mapNotNull { row ->
             val idle = row.getValue(0)

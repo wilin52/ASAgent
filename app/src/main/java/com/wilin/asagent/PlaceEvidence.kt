@@ -38,12 +38,13 @@ internal object PlaceEvidence {
 
     fun incompatible(query: String, alias: String, destination: String): Boolean {
         if (query == alias || query == destination || query in alias || query in destination) return false
+        if (alias in cues && cues.getValue(alias).containsMatchIn(query)) return false
         val label = alias + destination
         if (business.containsMatchIn(query) && !business.containsMatchIn(label)) return true
         val shared = query.any { it !in generic && it in label }
         if (shared) return false
         if (retail.containsMatchIn(query) && activity.containsMatchIn(label)) return true
-        return facility.containsMatchIn(query) && !descriptive.containsMatchIn(query)
+        return query.length >= 3 && facility.containsMatchIn(query) && !descriptive.containsMatchIn(query)
     }
 
     fun conflict(query: String, alias: String, destination: String): Boolean {

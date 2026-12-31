@@ -25,23 +25,28 @@ class EmbeddingDeviceTest {
         }
         val rounds = InstrumentationRegistry.getArguments().getString("rounds", "1").toInt()
         val compare = InstrumentationRegistry.getArguments().getString("compare", "false").toBoolean()
-        val samples = mutableListOf<List<BatteryPoint>>()
-        val report = EmbeddingBenchmark(app, engine) { samples.add(it) }.run(power, calibrate = true, rounds = rounds, compareThreads = compare) {}
-        if (power) {
-            check(samples.size == (if (compare) 3 else 2) * rounds)
-            File(app.filesDir, "samples.csv").printWriter().use { writer ->
-                val size = if (compare) 3 else 2
-                val mode = if (compare) "threads" else "load"
-                writer.println("window,round,$mode,ms,plugged,discharging,temp,voltageMv,currentUa,chargeUah,energyNwh")
-                samples.forEachIndexed { i, points -> points.forEach {
-                    val value = if (compare) ThreadComparison.order(i / 3)[i % 3].toString()
-                        else ((i % 2 == 1) != (i / 2 % 2 == 1)).toString()
-                    writer.println(listOf(i, i / size + 1, value, it.ms, it.plugged, it.discharging, it.temp, it.voltageMv,
-                        it.currentUa, it.chargeUah, it.energyNwh).joinToString(","))
-                } }
-            }
+        val size = if (compare) 3 else 2
+        val mode = if (compare) "threads" else "load"
+        val csv = File(app.filesDir, "samples.csv")
+        if (power) csv.writeText("window,round,$mode,ms,plugged,discharging,temp,voltageMv,currentUa,chargeUah,energyNwh\n")
+        var count = 0
+        val report = try {
+            EmbeddingBenchmark(app, engine) { samples ->
+                val i = count++
+                val value = if (compare) ThreadComparison.order(i / 3)[i % 3].toString()
+                    else ((i % 2 == 1) != (i / 2 % 2 == 1)).toString()
+                csv.appendText(samples.joinToString("\n", postfix = "\n") {
+                    listOf(i, i / size + 1, value, it.ms, it.plugged, it.discharging, it.temp, it.voltageMv,
+                        it.currentUa, it.chargeUah, it.energyNwh).joinToString(",")
+                })
+                output.writeText("已记录 $count/${rounds * size} 窗口")
+            }.run(power, calibrate = true, rounds = rounds, compareThreads = compare) {}
+        } catch (e: Exception) {
+            output.writeText("失败 · 已记录 $count 窗口 · ${e.javaClass.simpleName}")
+            throw e
         }
-        File(app.filesDir, "bench.txt").writeText(report)
+        if (power) check(count == size * rounds)
+        output.writeText(report)
         check("BGE-small" in report)
         val reloaded = EmbeddingEngine(app)
         reloaded.restoreCalibration()

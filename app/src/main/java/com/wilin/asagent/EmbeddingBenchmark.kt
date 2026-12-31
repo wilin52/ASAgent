@@ -120,7 +120,7 @@ internal class EmbeddingBenchmark(private val app: Context, private val engine: 
             val comparison = ThreadComparison.run(app, rounds, record, progress) { threads ->
                 if (threads == 1) eco(texts) else encode(texts)
             }
-            return@evaluate "$comparison\n向量最小余弦 %.6f\n$result".format(similarity)
+            return@evaluate ThreadComparison.report(comparison, similarity, result)
         }
         val meter = PowerMeasurement(app)
         require(rounds in 1..5)
