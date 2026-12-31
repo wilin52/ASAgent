@@ -175,6 +175,14 @@ def main():
             raise RuntimeError("Unexpected application ID")
         subprocess.run(device + ["install", "-r", "-t", str(directory / info["elements"][0]["outputFile"])],
                        check=True, timeout=120)
+    if hosted:
+        # Both versions use the same ART mode. Keep this outside the measured rounds.
+        for package in (PACKAGE, PACKAGE + ".test"):
+            result = subprocess.run(device + ["shell", "cmd", "package", "compile", "-f", "-m", "speed", package],
+                                    capture_output=True, text=True, timeout=120)
+            (OUTPUT / (prefix + package + ".compile.txt")).write_text(result.stdout + result.stderr)
+            if result.returncode or "Success" not in result.stdout:
+                raise RuntimeError(f"ART compilation failed for {package} in {prefix}")
     options = ["-e", "profile", "hosted"] if hosted else []
     run = subprocess.run(device + ["shell", "am", "instrument", "-w", *options, "-e", "class",
         "com.wilin.asagent.TraceDeviceTest", PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner"],
@@ -194,7 +202,7 @@ def main():
             for name, m in report["metrics"].items():
                 verdict = "FAIL" if m["medianUs"] > m["limitUs"] else "PASS"
                 if verdict == "FAIL" and re.fullmatch(r"[a-zA-Z0-9]+", name):
-                    print(f"::error::Trace {name} median {int(m['medianUs'])} us exceeds {int(m['limitUs'])} us")
+                    print(f"::error::{OUTPUT.name} {prefix}Trace {name} median {int(m['medianUs'])} us exceeds {int(m['limitUs'])} us")
                 print(f"| {name} | {m['medianUs']/1000:.3f} | {m['limitUs']/1000:.3f} | {verdict} |",
                       file=summary)
     if run.returncode or not re.search(r"(?m)^OK \(1 test\)", run.stdout):
