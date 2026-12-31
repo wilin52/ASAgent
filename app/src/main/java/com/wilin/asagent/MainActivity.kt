@@ -1,5 +1,6 @@
 package com.wilin.asagent
 
+import androidx.core.content.edit
 import android.content.Intent
 import android.Manifest
 import android.content.pm.PackageManager
@@ -64,6 +65,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Retire the previous version's transient handoff, including any stale draft.
+        getSharedPreferences("wechat_navigation", MODE_PRIVATE).edit { clear() }
         enableEdgeToEdge()
         val tool = AndroidTool(this)
         lifecycleScope.launch {
@@ -88,11 +91,11 @@ private fun AssistantScreen(agent: AgentViewModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val configStore = remember { ModelConfigStore(context.applicationContext) }
-    val providers = listOf("Codex", "Gemini", "DeepSeek", "Muse", "MiniMax")
+    val providers = CloudProviders.endpoints.keys.toList()
     var selectedProvider by remember { mutableStateOf(providers.first()) }
     var modelName by remember { mutableStateOf("gpt-4.1-mini") }
-    var endpoint by remember { mutableStateOf("https://api.openai.com/v1/responses") }
-    var configuredKey by remember { mutableStateOf("") }
+    val endpoint = CloudProviders.endpoints[selectedProvider].orEmpty()
+    var configuredKey by remember(selectedProvider) { mutableStateOf("") }
     var configMessage by remember { mutableStateOf("") }
     var settingsPage by remember { mutableStateOf("") }
     var selectedRun by remember { mutableStateOf<RunSession?>(null) }
@@ -107,15 +110,19 @@ private fun AssistantScreen(agent: AgentViewModel) {
         "Gemini" -> listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash")
         "DeepSeek" -> listOf("deepseek-chat", "deepseek-reasoner")
         "MiniMax" -> listOf("MiniMax-M2.5", "MiniMax-M2.1", "MiniMax-Text-01")
-        "Muse" -> listOf("muse", "muse-latest")
         else -> listOf("gpt-5-codex", "gpt-5", "gpt-4.1-mini")
     }
     LaunchedEffect(selectedProvider) {
+        configuredKey = ""
+        configMessage = ""
+        if (endpoint.isEmpty()) {
+            configMessage = "此服务商没有独立接口，请选择其他服务商"
+            return@LaunchedEffect
+        }
         val saved = runCatching { configStore.load(selectedProvider) }.getOrNull()
-        endpoint = endpointFor(selectedProvider)
         if (saved != null) { modelName = saved.model; configuredKey = saved.apiKey }
         else {
-            modelName = when (selectedProvider) { "Gemini" -> "gemini-2.5-flash"; "DeepSeek" -> "deepseek-chat"; "MiniMax" -> "MiniMax-M2.5"; "Muse" -> "muse"; else -> "gpt-4.1-mini" }
+            modelName = when (selectedProvider) { "Gemini" -> "gemini-2.5-flash"; "DeepSeek" -> "deepseek-chat"; "MiniMax" -> "MiniMax-M2.5"; else -> "gpt-4.1-mini" }
             configuredKey = ""
         }
     }
@@ -307,7 +314,7 @@ private fun AssistantScreen(agent: AgentViewModel) {
                     Text("选择  ▾", color = Green)
                 }
             }
-            Card(onClick = { modelDialog = true }, colors = CardDefaults.cardColors(containerColor = Surface), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+            Card(enabled = endpoint.isNotEmpty(), onClick = { modelDialog = true }, colors = CardDefaults.cardColors(containerColor = Surface), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) { Text("当前模型", color = Muted, fontSize = 12.sp); Text(modelName, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) }
                     Text("更换  ▾", color = Green)
@@ -315,18 +322,18 @@ private fun AssistantScreen(agent: AgentViewModel) {
             }
             OutlinedTextField(value = endpoint, onValueChange = {}, readOnly = true, label = { Text("API 地址（由厂商自动配置）") }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), singleLine = true)
             OutlinedTextField(value = configuredKey, onValueChange = { configuredKey = it }, label = { Text("API Key") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().padding(top = 10.dp), singleLine = true)
-            Button(onClick = {
+            Button(enabled = endpoint.isNotEmpty(), onClick = {
                 runCatching { configStore.save(ModelConfig(selectedProvider, modelName.trim(), endpoint.trim(), configuredKey.trim())) }
                     .onSuccess { configMessage = "$selectedProvider 配置已保存到加密数据库" }
                     .onFailure { configMessage = "保存失败：${it.message}" }
             }, modifier = Modifier.padding(top = 14.dp), colors = ButtonDefaults.buttonColors(containerColor = Green)) { Text("保存此服务商配置") }
             if (configMessage.isNotBlank()) Text(configMessage, color = Green, modifier = Modifier.padding(top = 8.dp))
-            Text("说明：Codex、Muse 等服务商的 API 地址和模型名可能因账户或服务版本而异，请按服务商提供的信息填写。", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 16.dp))
+            Text("仅使用列表中预设的服务商接口。模型是否可用取决于账户权限。", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 16.dp))
         }
         if (providerDialog) AlertDialog(onDismissRequest = { providerDialog = false }, title = { Text("选择模型厂商") }, text = { Column { providers.forEach { p -> TextButton(onClick = { selectedProvider = p; configStore.setActiveProvider(p); providerDialog = false }) { Text(p, color = if (p == selectedProvider) Green else Ink, fontSize = 16.sp) } } } }, confirmButton = { TextButton(onClick = { providerDialog = false }) { Text("关闭") } })
         if (modelDialog) AlertDialog(onDismissRequest = { modelDialog = false }, title = { Text("选择 $selectedProvider 模型") }, text = { Column { modelOptions.forEach { m -> TextButton(onClick = {
             modelName = m
-            runCatching { configStore.save(ModelConfig(selectedProvider, m, endpointFor(selectedProvider), configuredKey)) }
+            runCatching { configStore.save(ModelConfig(selectedProvider, m, endpoint, configuredKey)) }
                 .onSuccess { configMessage = "$selectedProvider · $m 已保存" }
                 .onFailure { configMessage = "保存失败：${it.message}" }
             modelDialog = false
@@ -406,10 +413,11 @@ private fun AssistantScreen(agent: AgentViewModel) {
         }
         return
     }
-    if (settingsPage in setOf("memory", "evaluation", "feedback", "context", "trace")) {
+    if (settingsPage in setOf("demo", "memory", "evaluation", "feedback", "context", "trace")) {
         Column(Modifier.fillMaxSize().background(Page).windowInsetsPadding(WindowInsets.safeDrawing)
             .verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 8.dp)) {
             PageHeader(when (settingsPage) {
+                "demo" -> "离线演示"
                 "context" -> "情景感知"
                 "trace" -> "链路耗时"
                 "memory" -> "个性化记忆"
@@ -418,6 +426,7 @@ private fun AssistantScreen(agent: AgentViewModel) {
             }, "‹ 设置") { settingsPage = "hub" }
             CompositionLocalProvider(LocalContentColor provides Ink) {
                 when (settingsPage) {
+                    "demo" -> DemoSettings()
                     "context" -> ContextSettings(agent.contextProvider)
                     "trace" -> TraceSettings(agent.trace)
                     "memory" -> MemorySettings(agent)
@@ -439,6 +448,7 @@ private fun AssistantScreen(agent: AgentViewModel) {
             Text("开启后，在非计费网络或计费状态未知时，复杂请求或省电、高热时的一般请求会优先发送给已配置的云端模型。关闭后仍保留本地失败时的云端回退。",
                 color = Muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 16.dp))
             listOf(
+                Triple("离线演示", "任务规划、失败重规划与循环拦截", "demo"),
                 Triple("个性化记忆", "地点偏好、向量模型与功耗评测", "memory"),
                 Triple("情景感知", "网络、电量与可选粗略位置", "context"),
                 Triple("链路耗时", "P50、P95、阶段占比与慢任务", "trace"),
@@ -692,13 +702,6 @@ private fun AssistantScreen(agent: AgentViewModel) {
         }
     }
     }
-}
-
-private fun endpointFor(provider: String): String = when (provider) {
-    "Gemini" -> "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-    "DeepSeek" -> "https://api.deepseek.com/chat/completions"
-    "MiniMax" -> "https://api.minimax.io/v1/chat/completions"
-    else -> "https://api.openai.com/v1/chat/completions"
 }
 
 private fun speechRequest() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {

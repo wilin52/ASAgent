@@ -1,5 +1,6 @@
 package com.wilin.asagent
 
+import androidx.core.content.edit
 import android.content.Context
 import android.net.Uri
 import java.io.File
@@ -19,7 +20,7 @@ internal class EmbeddingEngine(private val app: Context? = null) {
     val singleThread = efficient.asStateFlow()
 
     fun setSingleThread(enabled: Boolean) {
-        options?.edit()?.putBoolean("single_thread", enabled)?.apply()
+        options?.edit { putBoolean("single_thread", enabled) }
         efficient.value = enabled
     }
 

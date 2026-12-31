@@ -1,5 +1,6 @@
 package com.wilin.asagent
 
+import androidx.core.content.edit
 import android.app.Application
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
@@ -14,28 +15,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-internal enum class Phase { IDLE, DECIDING, REPLANNING, CLARIFY, APPROVE, STOPPED, PLAN, RECOVERED, UNKNOWN, PARSING, CONFIRM, READY, EXECUTING, ANSWERED, HANDLED, FAILED, CONFIG, CANCELLED }
-
-internal data class AgentState(
-    val id: String = "",
-    val input: String = "",
-    val phase: Phase = Phase.IDLE,
-    val status: String = "就绪",
-    val intent: AgentIntent? = null,
-    val source: RouteSource? = null,
-    val result: ToolResult? = null,
-    val provider: String = "",
-    val plan: AgentPlan? = null,
-    val dynamic: Boolean = false,
-    val events: List<String> = emptyList(),
-    val cloudOnly: Boolean = false
-) {
-    val dispatchKey get() = plan?.let { "$id/${it.index}" } ?: id
-    val planning get() = plan != null && phase !in setOf(Phase.ANSWERED, Phase.HANDLED)
-    val restored get() = phase == Phase.RECOVERED || phase == Phase.UNKNOWN
-    val busy get() = phase == Phase.DECIDING || phase == Phase.REPLANNING || phase == Phase.PARSING || phase == Phase.READY || phase == Phase.EXECUTING
-}
-
 internal class AgentViewModel @JvmOverloads constructor(
     application: Application,
     planningModel: PlanningModel? = null,
@@ -46,7 +25,7 @@ internal class AgentViewModel @JvmOverloads constructor(
     val adaptiveCloud = cloudPreference.asStateFlow()
 
     fun setAdaptiveCloud(enabled: Boolean) {
-        routing.edit().putBoolean("adaptive", enabled).apply()
+        routing.edit { putBoolean("adaptive", enabled) }
         cloudPreference.value = enabled
     }
 
@@ -109,7 +88,7 @@ internal class AgentViewModel @JvmOverloads constructor(
     fun stopExperiment() { experiment?.cancel() }
 
     private fun experiment(block: suspend () -> String) {
-        if (benchBusy || current.value.busy) return
+        if (benchBusy || !current.value.canBenchmark) return
         experiment = viewModelScope.launch {
             measuring.value = true
             report.value = "处理中…"
@@ -148,7 +127,7 @@ internal class AgentViewModel @JvmOverloads constructor(
     private var replayJob: Job? = null
 
     fun runBenchmark(candidate: android.net.Uri? = null) {
-        if (!current.value.busy && !benchBusy) {
+        if (current.value.canBenchmark && !benchBusy) {
             val personal = feedback.entries.value.filter { it.included }.map { it.toCase() }
             viewModelScope.launch { benchmark.run(candidate, personal) }
         }
@@ -217,7 +196,7 @@ internal class AgentViewModel @JvmOverloads constructor(
             return notice(error.message ?: "请检查步骤")
         }
         trace.enter("创建运行记录")
-        AgentDebugLog.startSession(getApplication(), if (plan == null) input else "多步骤任务", id)
+        AgentDebugLog.startSession(getApplication(), if (plan == null) "普通指令" else "多步骤任务", id)
         val task = AgentState(id, input, provider = provider, cloudOnly = cloudOnly, plan = plan)
         if (plan == null) resolveStep(task)
         else publishPlan(task.copy(phase = Phase.PLAN, status = "请核对步骤后开始"))
@@ -466,6 +445,7 @@ internal class AgentViewModel @JvmOverloads constructor(
     }
 
     fun clearTask() {
+        WeChatRun.clear()
         if (current.value.dynamic) contextEngine.clearPlan()
         session = null
         expiry?.cancel()

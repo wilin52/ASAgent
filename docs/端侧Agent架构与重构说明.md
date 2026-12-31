@@ -1,5 +1,7 @@
 # ASAgent 端侧 Agent 架构与重构说明
 
+[第十九阶段](#第十九阶段)完成本轮收尾。首次阅读建议从[架构审查与技术指标](架构审查与技术指标.md)、[五分钟演示](演示手册.md)和[面试准备](面试准备.md)开始。下文按阶段保留历史实验口径。
+
 [第七阶段](#第七阶段)增加按步骤采集的设备情景、可选 GGUF 句向量检索与任务耗时追踪。第六阶段将用户纠错接入候选模型评测，并加入地点语义检索和推理资源调节。第四阶段增加本地模型实测、推理采样和任务中断恢复。第三阶段在统一任务状态上增加显式偏好、情景判断和评测。第二阶段将语音、键盘输入和设置页操作接入同一套任务状态。第五阶段支持将一个请求拆为顺序计划，每步最多选择一个动作。用户点“重新打开高德规划”或“发送到云端”会显式发起下一次操作。
 
 [第八阶段](#第八阶段)接入可校验的 BGE 中文模型、固定样本召回对比、真机电池采样和任务延迟分布分析。
@@ -1295,4 +1297,62 @@ for i in 0 1 2 3; do
   adb -d shell run-as com.wilin.asagent.bench cat "files/planner18-$i.csv" > "build/planner18-$i.csv"
 done
 python3 scripts/planner_report.py build/planner18-power.jsonl --suite power --stem planner18 --sample-dir build
+```
+
+### 第十八阶段断电实测
+
+仅采用重新启动后包含四个完整窗口和 done 标记的报告。先前等待超时的运行已排除。[汇总数据](planner18-results.json) 来自各套真机 JSONL 和本次功耗 CSV。复算检查了 737 个点，全部处于断电放电状态，最大采样间隔 281 ms。119 次“步行去西站”决策的工具与参数全部匹配。四窗总时长 182.8 秒，窗口结束时电池温度为 37.1–37.5 ℃。
+
+| 窗口 | 策略 | 时长 s | 推理次数 | 加载 / 窗内释放 | 电量计 mWh | 电流积分平均 mW |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 逐次加载 | 45.499 | 11 | 11 / 11 | 49.932 | 4454.3 |
+| 2 | 复用 | 45.290 | 50 | 1 / 0 | 82.506 | 5697.4 |
+| 3 | 复用 | 45.058 | 48 | 1 / 0 | 57.260 | 5361.1 |
+| 4 | 逐次加载 | 46.953 | 10 | 10 / 10 | 57.260 | 3783.1 |
+
+**本次严格检查通过。** 逐次加载组全部 21 次释放均标为 isolated。两个复用窗口各从冷启动开始，窗口内没有释放或额外加载。第十七阶段第三窗的意外重载本次未复现。单次对照不能证明所有设备、内存压力和后台切换条件下均无重载。
+
+| 每次决策平均值 | 逐次加载，21 次 | 复用，98 次 | 降幅 |
+| --- | ---: | ---: | ---: |
+| 窗口耗时 / 次 | 4402 ms | 922 ms | 79.06% |
+| 首个非空输出 | 3943 ms | 556 ms | 85.91% |
+| 进程 CPU 时间 | 12643 ms | 3464 ms | 72.60% |
+| 整机能耗，电量计 | 5.104 mWh | 1.426 mWh | 72.06% |
+| 整机能耗，电流积分 | 5.030 mWh | 1.416 mWh | 71.85% |
+
+降幅以同一轮逐次加载为基准，按组内累计值除以实际推理次数。持续满负载时，按电量计计算的整机平均功率从 4.17 W 升至 5.57 W。复用让单位时间完成的请求增多，单次能耗降低，不能直接推算日常续航。两种读数来自同一台设备，均含屏幕与后台系统耗电。
+
+本地验证通过 33 项 JVM 测试、11 项模拟器测试和 3 项报告脚本测试。模拟器首次运行的情景采集 P95 中位数为 7412 μs，高于 6373 μs 上限，原阈值复测为 4510 μs。另更新了乘车码提示规范化后的测试断言。常规 Debug 包已恢复默认应用 ID，包含 ARM64 推理库。
+
+## 第十九阶段
+
+本轮重构在此收尾。[架构审查与技术指标](架构审查与技术指标.md)给出当前链路、风险与数据解释。[演示手册](演示手册.md)包含三张实际界面截图与五分钟操作流程。[面试准备](面试准备.md)按岗位要求整理二十道题和可口述答案。
+
+### 代码变化
+
+- 从 AgentViewModel 提取 [AgentState](../app/src/main/java/com/wilin/asagent/AgentState.kt)，在 UI 和执行入口共用评测准入，避免等用户补充、确认和恢复时启动大模型评测。
+- [AgentDemo](../app/src/main/java/com/wilin/asagent/AgentDemo.kt) 使用独立 ReactSession 和模拟工具。顺序演示检查自动时间查询和分步确认，回退演示根据真实观察字段选择后续模拟动作，循环演示检查重复步骤停止。演示既不接入生产网关，也不写个人反馈。
+- 补齐通知渠道与无障碍输入法动作的版本判断，移除未引用模板资源。偏好异步更新采用 KTX。派发标记继续使用能检查返回值的同步 commit。
+- 微信中转使用限时内存状态，结束或清除任务时释放，不自动发送。旧中转偏好在启动时清空。普通日志标题不保存输入原文，备份排除调试日志、旧中转偏好和密钥数据库。旧版本的运行记录仍需用户手动清空。
+- 服务商配置与网关共享同一端点表，拒绝不匹配的旧配置，不跟随 HTTP 重定向。缺少明确端点的旧 Muse 记录不再借用其他服务商地址。
+
+### 收尾验证
+
+| 检查 | 结果与范围 |
+| --- | --- |
+| Debug 编译与 JVM | 普通包 com.wilin.asagent 包含 arm64-v8a/libai-chat.so，35 项单元测试通过 |
+| 模拟器 | 独立包 13 项仪器测试通过，含任务恢复、规划、长任务、演示和 Trace。另在模拟器界面逐个点击验证三个演示场景 |
+| 报告工具 | 8 项 Python 测试通过。使用第十八阶段本地报告重新核对各套汇总 |
+| Android Lint | 初检 3 个错误、43 个警告，收尾 0 个错误、9 个警告。保留 7 项依赖版本提示、1 项 commit 的 KTX 建议和 1 项 Lifecycle 库检查兼容提示，部分库规则被跳过 |
+| 验证边界 | 本阶段未重测真实微信、真实云服务、旧版 Android 真机或断电功耗。真机模型与功耗数字来自第十八阶段。未把模拟演示结果并入模型评测 |
+
+复现命令需使用项目匹配的 JDK、Android SDK、已应用累计补丁的 llama.cpp 和独立模拟器。最后一条恢复普通包输出。
+
+```bash
+./gradlew -PisolatedBench :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+adb -e install -r -t app/build/outputs/apk/debug/app-debug.apk
+adb -e install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -e shell am instrument -w -e class com.wilin.asagent.Stage19DeviceTest,com.wilin.asagent.Stage18DeviceTest,com.wilin.asagent.Stage16DeviceTest,com.wilin.asagent.TaskRepositoryDeviceTest,com.wilin.asagent.TraceDeviceTest com.wilin.asagent.bench.test/androidx.test.runner.AndroidJUnitRunner
+python3 -m unittest discover -s scripts -p 'test_*.py'
+./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 ```

@@ -1,5 +1,6 @@
 package com.wilin.asagent
 
+import androidx.core.content.edit
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,9 +27,12 @@ internal class AgentMemory(context: Context) {
         require(value.places.all { (name, place) ->
             name.isNotBlank() && name.length <= 24 && place.isNotBlank() && place.length <= 128
         })
-        val edit = store.edit().clear().putBoolean("enabled", value.enabled).putString("mode", value.mode?.name)
-        value.places.forEach { (name, place) -> edit.putString("place.$name", place) }
-        edit.apply()
+        store.edit {
+            clear()
+            putBoolean("enabled", value.enabled)
+            putString("mode", value.mode?.name)
+            value.places.forEach { (name, place) -> putString("place.$name", place) }
+        }
         current.value = value
     }
 }

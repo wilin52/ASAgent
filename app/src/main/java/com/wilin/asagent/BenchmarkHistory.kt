@@ -1,5 +1,6 @@
 package com.wilin.asagent
 
+import androidx.core.content.edit
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
@@ -53,6 +54,6 @@ internal class BenchmarkHistory(context: Context) {
                 .put("passed", JSONObject(run.passed)).put("valid", run.valid)
                 .put("actions", run.actions).put("latency", JSONArray(run.latency)))
         }
-        prefs.edit().putString("runs", data.toString()).apply()
+        prefs.edit { putString("runs", data.toString()) }
     }
 }

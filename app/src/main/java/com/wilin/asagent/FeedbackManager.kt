@@ -1,5 +1,6 @@
 package com.wilin.asagent
 
+import androidx.core.content.edit
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -65,7 +66,7 @@ internal class FeedbackManager(context: Context) {
                 .put("source", it.source).put("expected", it.expected.labelJson())
                 .put("corrected", it.corrected).put("included", it.included))
         }
-        prefs.edit().putString("entries", array.toString()).apply()
+        prefs.edit { putString("entries", array.toString()) }
         current.value = entries
     }
 

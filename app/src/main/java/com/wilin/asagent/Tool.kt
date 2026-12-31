@@ -1,6 +1,7 @@
 package com.wilin.asagent
 
 import android.Manifest
+import androidx.core.net.toUri
 import android.app.Activity
 import android.app.AlarmManager
 import android.app.PendingIntent
@@ -71,7 +72,7 @@ internal class AndroidTool(private val activity: Activity) : Tool {
     }
 
     private fun amap(uri: String, message: String): ToolResult {
-        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage("com.autonavi.minimap"))
+        activity.startActivity(Intent(Intent.ACTION_VIEW, uri.toUri()).setPackage("com.autonavi.minimap"))
         return ToolResult.Launched(message)
     }
 
@@ -82,17 +83,12 @@ internal class AndroidTool(private val activity: Activity) : Tool {
             activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             return ToolResult.NeedsPermission("请启用 ASAgent 微信导航后重试")
         }
-        with(WeChatNavigationService) {
-            val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            prefs.edit().putBoolean(KEY_ACTIVE, true).putInt(KEY_PHASE, 0).putInt(KEY_BACK_COUNT, 0)
-                .putString(KEY_ACTION, if (draft == null) "ride_code" else "wechat_message")
-                .putString(KEY_CONTACT, draft?.contact).putString(KEY_MESSAGE, draft?.message).apply()
-            try {
-                activity.startActivity(launch)
-            } catch (error: Exception) {
-                prefs.edit().putBoolean(KEY_ACTIVE, false).remove(KEY_CONTACT).remove(KEY_MESSAGE).apply()
-                throw error
-            }
+        WeChatRun.start(draft)
+        try {
+            activity.startActivity(launch)
+        } catch (error: Exception) {
+            WeChatRun.clear()
+            throw error
         }
         return ToolResult.Launched(if (draft == null) "正在微信中搜索乘车码，请确认城市"
             else "正在准备微信草稿，请核对联系人和内容后手动发送")

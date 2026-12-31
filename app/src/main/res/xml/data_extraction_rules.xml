@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="sharedpref" path="agent_debug_log.xml"/>
+        <exclude domain="sharedpref" path="wechat_navigation.xml"/>
+        <exclude domain="database" path="model_config.db"/>
         <exclude domain="sharedpref" path="context_options.xml"/>
         <exclude domain="sharedpref" path="agent_memory.xml"/>
         <exclude domain="sharedpref" path="agent_feedback.xml"/>
@@ -8,6 +11,9 @@
         <exclude domain="sharedpref" path="benchmark_history.xml"/>
     </cloud-backup>
     <device-transfer>
+        <exclude domain="sharedpref" path="agent_debug_log.xml"/>
+        <exclude domain="sharedpref" path="wechat_navigation.xml"/>
+        <exclude domain="database" path="model_config.db"/>
         <exclude domain="sharedpref" path="context_options.xml"/>
         <exclude domain="sharedpref" path="agent_memory.xml"/>
         <exclude domain="sharedpref" path="agent_feedback.xml"/>

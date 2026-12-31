@@ -1,5 +1,6 @@
 package com.wilin.asagent
 
+import androidx.core.content.edit
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,16 +24,17 @@ object AgentDebugLog {
         val session = JSONObject().put("id", id).put("title", title.ifBlank { "助手任务" }).put("startedAt", System.currentTimeMillis()).put("log", "")
         val index = runCatching { JSONArray(prefs.getString(INDEX, "[]")) }.getOrElse { JSONArray() }
         index.put(session)
-        val edit = prefs.edit()
-        while (index.length() > 80) {
-            val old = index.remove(0) as? JSONObject
-            if (old != null) edit.remove(LINES + old.optString("id"))
-        }
         val message = "任务开始：${title.ifBlank { "助手任务" }}"
         val now = System.currentTimeMillis()
-        edit.putString(INDEX, index.toString()).putString(ACTIVE, id)
-            .putString(LINES + id, "${formatter.format(Date(now))}  $message")
-            .putString("last_message", message).putLong("last_time", now).apply()
+        prefs.edit {
+            while (index.length() > 80) {
+                val old = index.remove(0) as? JSONObject
+                if (old != null) remove(LINES + old.optString("id"))
+            }
+            putString(INDEX, index.toString()).putString(ACTIVE, id)
+                .putString(LINES + id, "${formatter.format(Date(now))}  $message")
+                .putString("last_message", message).putLong("last_time", now)
+        }
         return id
     }
 
@@ -45,8 +47,11 @@ object AgentDebugLog {
         val existing = prefs.getString(LINES + id, null) ?: sessions(context)
             .firstOrNull { it.id == id }?.log.orEmpty()
         val lines = (existing.lines().filter(String::isNotBlank) + "${formatter.format(Date(now))}  $message").takeLast(150)
-        prefs.edit().putString(LINES + id, lines.joinToString("\n"))
-            .putString("last_message", message).putLong("last_time", now).apply()
+        prefs.edit {
+            putString(LINES + id, lines.joinToString("\n"))
+            putString("last_message", message)
+            putLong("last_time", now)
+        }
     }
 
     fun sessions(context: Context): List<RunSession> {
@@ -61,6 +66,6 @@ object AgentDebugLog {
 
     @Synchronized
     fun clear(context: Context) {
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { clear() }
     }
 }

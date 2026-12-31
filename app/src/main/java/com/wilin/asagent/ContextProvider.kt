@@ -1,5 +1,6 @@
 package com.wilin.asagent
 
+import androidx.core.content.edit
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -41,7 +42,7 @@ internal class ContextProvider(private val app: Context) {
     private val settings = app.getSharedPreferences("context_options", Context.MODE_PRIVATE)
     var locationEnabled: Boolean
         get() = settings.getBoolean("coarse", false)
-        set(value) { settings.edit().putBoolean("coarse", value).apply() }
+        set(value) { settings.edit { putBoolean("coarse", value) } }
 
     suspend fun capture(): Situation = withContext(Dispatchers.IO) {
         val power = PowerOptimizer.policy(app)

@@ -7,6 +7,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+internal object CloudProviders {
+    val endpoints = mapOf(
+        "Codex" to "https://api.openai.com/v1/chat/completions",
+        "Gemini" to "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        "DeepSeek" to "https://api.deepseek.com/chat/completions",
+        "MiniMax" to "https://api.minimax.io/v1/chat/completions"
+    )
+
+    fun accepts(provider: String, endpoint: String) = endpoints[provider] == endpoint
+}
+
 internal interface ModelGateway {
     fun hasLocal(): Boolean = true
     suspend fun local(text: String): String?
@@ -40,6 +51,7 @@ internal class AndroidModelGateway(private val context: Context, private val mon
     private suspend fun request(text: String, provider: String, system: String?) = withContext(Dispatchers.IO) {
         val config = ModelConfigStore(context).use { it.load(provider) }
         if (config == null || config.apiKey.isBlank()) throw MissingConfig(provider)
+        if (!CloudProviders.accepts(provider, config.endpoint)) throw MissingConfig(provider)
         val connection = URL(config.endpoint).openConnection() as HttpURLConnection
         try {
             askCloud(connection, config, text, system)
@@ -50,6 +62,7 @@ internal class AndroidModelGateway(private val context: Context, private val mon
 }
 
 private fun askCloud(connection: HttpURLConnection, config: ModelConfig, instruction: String, system: String?): String {
+    connection.instanceFollowRedirects = false
     connection.requestMethod = "POST"
     connection.connectTimeout = 15_000
     connection.readTimeout = 30_000

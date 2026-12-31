@@ -16,9 +16,11 @@ class ReminderReceiver : BroadcastReceiver() {
         if (permissionMissing) return
         val manager = context.getSystemService(NotificationManager::class.java)
         val channelId = "agent_reminders"
-        manager.createNotificationChannel(
-            NotificationChannel(channelId, "定时任务提醒", NotificationManager.IMPORTANCE_DEFAULT)
-        )
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(
+                NotificationChannel(channelId, "定时任务提醒", NotificationManager.IMPORTANCE_DEFAULT)
+            )
+        }
         val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle("AS 语音助手提醒")

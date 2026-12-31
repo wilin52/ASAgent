@@ -30,7 +30,7 @@ internal fun MemorySettings(agent: AgentViewModel) {
         val report by agent.embeddingReport.collectAsStateWithLifecycle()
         val benchmark by agent.benchmarkState.collectAsStateWithLifecycle()
         val task by agent.state.collectAsStateWithLifecycle()
-        val ready = !measuring && !benchmark.running && !task.busy
+        val ready = !measuring && !benchmark.running && task.canBenchmark
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
             if (it != null) agent.configureEmbedding(it)
         }
@@ -157,8 +157,8 @@ internal fun EvaluationSettings(agent: AgentViewModel) {
         } else if (benchmark.running) {
             Button(enabled = !benchmark.stopping, onClick = agent::stopBenchmark) { Text("停止评测") }
         } else {
-            Button(enabled = !task.busy, onClick = { agent.runBenchmark() }) { Text("评测已安装的 Qwen3") }
-            OutlinedButton(enabled = !task.busy, onClick = { picker.launch(arrayOf("*/*")) }) {
+            Button(enabled = task.canBenchmark, onClick = { agent.runBenchmark() }) { Text("评测已安装的 Qwen3") }
+            OutlinedButton(enabled = task.canBenchmark, onClick = { picker.launch(arrayOf("*/*")) }) {
                 Text("选择候选 GGUF 并评测", color = accent)
             }
             Text("候选文件临时复制到应用缓存，请预留足够空间。不会替换已安装的模型。")

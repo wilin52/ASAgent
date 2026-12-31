@@ -32,6 +32,7 @@ class ModelConfigStore(context: Context) : SQLiteOpenHelper(context, "model_conf
     }
 
     fun save(config: ModelConfig) {
+        require(CloudProviders.accepts(config.provider, config.endpoint)) { "服务商与接口不匹配" }
         val encrypted = encrypt(config.apiKey.toByteArray(Charsets.UTF_8))
         writableDatabase.execSQL("INSERT OR REPLACE INTO configs(provider,model,endpoint,nonce,secret) VALUES(?,?,?,?,?)",
             arrayOf(config.provider, config.model, config.endpoint, encrypted.first, encrypted.second))

@@ -1,5 +1,6 @@
 package com.wilin.asagent
 
+import androidx.core.content.edit
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -43,19 +44,20 @@ internal class TaskRepository(context: Context) {
             else -> Unit
         }
         val encoded = record.toString()
-        prefs.edit().remove("dispatch").putString("pending", encoded).apply()
+        prefs.edit { remove("dispatch").putString("pending", encoded) }
         saved = Saved(payload, encoded, now)
     }
 
     // Flush a dispatch marker before interacting with Android. If the process dies after
     // this point we cannot know whether the external activity accepted the request.
+    // KTX edit(commit = true) returns Unit. Dispatch requires the Boolean result.
     suspend fun markDispatch(id: String): Boolean = withContext(Dispatchers.IO) {
         prefs.edit().putString("dispatch", id).commit()
     }
 
     fun clear() {
         saved = null
-        prefs.edit().clear().apply()
+        prefs.edit { clear() }
     }
 
     fun restore(): AgentState {
