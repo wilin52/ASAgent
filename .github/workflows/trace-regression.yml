@@ -28,6 +28,11 @@ jobs:
           path: third_party/llama.cpp
           persist-credentials: false
           sparse-checkout: examples/llama.android/lib
+      - uses: actions/checkout@v5
+        with:
+          ref: 8e6f1ae8ecc44599a9dd9bcd8ec9f990cb6f77ca
+          path: trace-reference
+          persist-credentials: false
       - name: Apply project JNI and Kotlin changes
         run: |
           git -C third_party/llama.cpp apply --check ../../docs/llama-android-upstream.patch
@@ -68,7 +73,13 @@ jobs:
         run: |
           set -o pipefail
           ./gradlew -PisolatedBench -PtraceOnly :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest --console=plain 2>&1 | tee build/reports/trace/gradle.log
-      - name: Run the 60-task Trace suite
+      - name: Build fixed reference APK
+        run: |
+          mkdir -p trace-reference/third_party/llama.cpp
+          cp -R third_party/llama.cpp/examples trace-reference/third_party/llama.cpp/
+          cd trace-reference
+          ./gradlew -PisolatedBench -PtraceOnly :app:assembleDebug --console=plain
+      - name: Run paired 60-task Trace suites
         timeout-minutes: 12
         run: |
           mkdir -p build/reports/trace
@@ -88,7 +99,11 @@ jobs:
             sleep 3
           done
           adb shell input keyevent 82
-          python3 scripts/trace_regression.py --trace-only
+          sleep 30
+          python3 scripts/trace_regression.py --trace-only --reference-app trace-reference
+          adb uninstall com.wilin.asagent.bench.test
+          adb uninstall com.wilin.asagent.bench
+          python3 scripts/trace_regression.py --trace-only --compare-hosted
       - name: Publish regression diagnostics
         if: always()
         uses: actions/upload-artifact@v5

@@ -13,8 +13,11 @@ OUTPUT = ROOT / "build/reports/trace"
 PACKAGE = "com.wilin.asagent.bench"
 
 
-def check_report(report):
-    baseline = json.loads(BASELINE.read_text())
+HOSTED = BASELINE.with_name("trace-hosted.json")
+
+
+def check_report(report, profile=BASELINE):
+    baseline = json.loads(profile.read_text())
     if not baseline["metricsUs"] or set(report.get("metrics", {})) != set(baseline["metricsUs"]):
         raise RuntimeError("Missing or unexpected regression metrics")
     if report.get("scenario") != baseline["scenario"] or report.get("status") != "pass":
@@ -30,13 +33,39 @@ def check_report(report):
             raise RuntimeError(f"{name}: median {median} us, budget {limit} us")
 
 
+def compare_hosted(reference, candidate):
+    for report in (reference, candidate):
+        check_report(report, HOSTED)
+    if reference["device"] != candidate["device"] or reference["sdk"] != candidate["sdk"] or candidate["sdk"] != 36:
+        raise RuntimeError("Mismatched emulator profiles")
+    tolerance = json.loads(HOSTED.read_text())["tolerance"]
+    errors = []
+    for name, row in reference["metrics"].items():
+        before = row["medianUs"]
+        after = candidate["metrics"][name]["medianUs"]
+        limit = int(before * (1 + tolerance))
+        message = f"Trace {name}: reference {before} us, candidate {after} us, relative limit {limit} us"
+        print(("::error::" if after > limit else "::notice::") + message)
+        if after > limit:
+            errors.append(name)
+    if errors:
+        raise RuntimeError("Paired regression: " + str(errors))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--trace-only", action="store_true", help="Build isolated Kotlin-only emulator APKs")
     parser.add_argument("--serial", default=os.getenv("ANDROID_SERIAL"))
     parser.add_argument("--check", type=Path, help="Validate a captured report without a device")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--reference-app", type=Path, help="Measure a prebuilt reference app with the current test APK")
+    mode.add_argument("--compare-hosted", action="store_true", help="Require both the API 36 cap and a paired comparison")
     args = parser.parse_args()
+    hosted = args.reference_app is not None or args.compare_hosted
+    profile = HOSTED if hosted else BASELINE
     if args.check:
+        if hosted:
+            parser.error("--check validates the local profile only")
         check_report(json.loads(args.check.read_text()))
         return
     if not args.serial:
@@ -45,22 +74,25 @@ def main():
     adb = shutil.which("adb") or str(Path(sdk or Path.home() / "Library/Android/sdk") / "platform-tools/adb")
     device = [adb, "-s", args.serial]
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    path = OUTPUT / "trace.json"
+    prefix = "reference-" if args.reference_app else ""
+    path = OUTPUT / (prefix + "trace.json")
     path.write_text('{"status":"running"}')
     flags = ["-PtraceOnly"] if args.trace_only else []
     subprocess.run(["./gradlew", "-PisolatedBench", *flags, ":app:assembleDebug", ":app:assembleDebugAndroidTest"],
                    cwd=ROOT, check=True)
     for folder, package in [("debug", PACKAGE), ("androidTest/debug", PACKAGE + ".test")]:
-        directory = ROOT / "app/build/outputs/apk" / folder
+        source = args.reference_app if args.reference_app and folder == "debug" else ROOT
+        directory = source / "app/build/outputs/apk" / folder
         info = json.loads((directory / "output-metadata.json").read_text())
         if info["applicationId"] != package:
             raise RuntimeError("Unexpected application ID")
         subprocess.run(device + ["install", "-r", "-t", str(directory / info["elements"][0]["outputFile"])],
                        check=True, timeout=120)
-    run = subprocess.run(device + ["shell", "am", "instrument", "-w", "-e", "class",
+    options = ["-e", "profile", "hosted"] if hosted else []
+    run = subprocess.run(device + ["shell", "am", "instrument", "-w", *options, "-e", "class",
         "com.wilin.asagent.TraceDeviceTest", PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=150)
-    (OUTPUT / "instrumentation.txt").write_text(run.stdout)
+    (OUTPUT / (prefix + "instrumentation.txt")).write_text(run.stdout)
     print(run.stdout)
     raw = subprocess.check_output(device + ["exec-out", "run-as", PACKAGE, "cat", "files/trace.json"], timeout=15)
     report = json.loads(raw)
@@ -68,7 +100,7 @@ def main():
     print(path)
     if os.getenv("GITHUB_STEP_SUMMARY") and "metrics" in report:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-            print("### Android Trace", report.get("status"), file=summary)
+            print("### Android Trace", prefix, report.get("status"), file=summary)
             print(report.get("device"), "API", report.get("sdk"), file=summary)
             print("| Metric | Median ms | Budget ms | Result |", file=summary)
             print("|---|---:|---:|---|", file=summary)
@@ -80,7 +112,9 @@ def main():
                       file=summary)
     if run.returncode or not re.search(r"(?m)^OK \(1 test\)", run.stdout):
         raise RuntimeError("Instrumentation failed")
-    check_report(report)
+    check_report(report, profile)
+    if args.compare_hosted:
+        compare_hosted(json.loads((OUTPUT / "reference-trace.json").read_text()), report)
 
 
 if __name__ == "__main__":

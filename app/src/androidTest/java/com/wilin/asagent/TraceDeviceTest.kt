@@ -16,9 +16,14 @@ class TraceDeviceTest {
         assumeTrue(app.packageName.endsWith(".bench"))
         val output = File(app.filesDir, "trace.json")
         output.writeText(JSONObject().put("status", "running").toString())
+        val hosted = InstrumentationRegistry.getArguments().getString("profile") == "hosted"
+        if (hosted) {
+            check(android.os.Build.VERSION.SDK_INT == 36 && "x86_64" in android.os.Build.SUPPORTED_ABIS)
+            runRound(app) // Exclude the first round on the newly installed APK.
+        }
         val rounds = List(3) { runRound(app) }
         val baseline = InstrumentationRegistry.getInstrumentation().context.assets
-            .open("trace-baseline.json").bufferedReader().use { JSONObject(it.readText()) }
+            .open(if (hosted) "trace-hosted.json" else "trace-baseline.json").bufferedReader().use { JSONObject(it.readText()) }
         val results = JSONObject()
         val violations = JSONArray()
         val metrics = baseline.getJSONObject("metricsUs")

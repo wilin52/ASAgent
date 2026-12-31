@@ -1,0 +1,13 @@
+{
+  "scenario": "hosted-api36-x86_64-time-ridecode-20",
+  "tolerance": 0.5,
+  "metricsUs": {
+    "elapsedP95": 614390,
+    "processingP95": 430062,
+    "processingP50": 171334,
+    "snapshotP95": 43980,
+    "dispatchP95": 136953,
+    "contextP95": 126609
+  },
+  "source": "https://github.com/wilin52/ASAgent/actions/runs/52873854905"
+}
