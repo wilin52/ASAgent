@@ -48,7 +48,15 @@ jobs:
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
           "$tools/sdkmanager" "platforms;android-37.0" "platform-tools" "emulator" "system-images;android-36;google_apis;x86_64"
-          echo no | "$tools/avdmanager" create avd -n trace -k "system-images;android-36;google_apis;x86_64" --force
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/trace-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$tools/avdmanager" create avd -n trace -p "$ANDROID_AVD_HOME/trace.avd" -k "system-images;android-36;google_apis;x86_64" --force
+          test -s "$ANDROID_AVD_HOME/trace.avd/config.ini" || { echo "::error::Missing AVD config"; exit 1; }
+          if [[ ! -s "$ANDROID_AVD_HOME/trace.ini" ]]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s/trace.avd\ntarget=android-36\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/trace.ini"
+          fi
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx trace || { echo "::error::Emulator cannot resolve trace AVD"; exit 1; }
       - name: Record validation environment
         run: |
           mkdir -p build/reports/trace
@@ -73,7 +81,7 @@ jobs:
           deadline=$((SECONDS + 300))
           until timeout 8 adb -s "$ANDROID_SERIAL" shell getprop sys.boot_completed 2>/dev/null | grep -q "^1"; do
             if ! kill -0 "$emulator_pid" 2>/dev/null || (( SECONDS >= deadline )); then
-              reason=$(grep -Ei 'panic|fatal|error' "$log" | tail -1 | tr -cd '[:alnum:] ./_:-' | cut -c1-180)
+              reason=$(grep -Ei 'panic|fatal|error' "$log" | head -1 | tr -cd '[:alnum:] ./_:-' | cut -c1-180)
               echo "::error::API 36 emulator boot failed. See emulator.log. $reason"
               exit 1
             fi
