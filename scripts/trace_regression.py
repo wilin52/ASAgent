@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+from statistics import median as midpoint
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "app/src/androidTest/assets/trace-baseline.json"
@@ -25,29 +26,48 @@ def check_report(report, profile=BASELINE):
     for name, reference in baseline["metricsUs"].items():
         metric = report["metrics"][name]
         values = metric["samplesUs"]
-        if len(values) != 3 or any(type(v) is not int or v <= 0 for v in values):
+        if len(values) != baseline.get("rounds", 3) or any(type(v) is not int or v <= 0 for v in values):
             raise RuntimeError("Invalid samples for " + name)
-        median = sorted(values)[1]
+        median = midpoint(values)
         limit = int(reference * (1 + baseline["tolerance"]))
-        if median != metric["medianUs"] or median > limit or limit != metric["limitUs"]:
+        if metric["baselineUs"] != reference or median != metric["medianUs"] or median > limit or limit != metric["limitUs"]:
             raise RuntimeError(f"{name}: median {median} us, budget {limit} us")
 
 
-def compare_hosted(reference, candidate):
+def compare_hosted(reference, candidate, annotate=False):
     for report in (reference, candidate):
         check_report(report, HOSTED)
     if reference["device"] != candidate["device"] or reference["sdk"] != candidate["sdk"] or candidate["sdk"] != 36:
         raise RuntimeError("Mismatched emulator profiles")
-    tolerance = json.loads(HOSTED.read_text())["tolerance"]
+    tolerance = json.loads(HOSTED.read_text())["relativeTolerance"]
+    comparison = {}
     errors = []
     for name, row in reference["metrics"].items():
         before = row["medianUs"]
         after = candidate["metrics"][name]["medianUs"]
         limit = int(before * (1 + tolerance))
+        def mad(metric):
+            return midpoint(abs(v - metric["medianUs"]) for v in metric["samplesUs"])
+        comparison[name] = dict(referenceUs=before, candidateUs=after, limitUs=limit,
+                                referenceMadUs=mad(row), candidateMadUs=mad(candidate["metrics"][name]),
+                                deltaPercent=round(100 * (after / before - 1), 2))
         message = f"Trace {name}: reference {before} us, candidate {after} us, relative limit {limit} us"
-        print(("::error::" if after > limit else "::notice::") + message)
+        if annotate:
+            print(("::error::" if after > limit else "::notice::") + message)
         if after > limit:
             errors.append(name)
+    return comparison, errors
+
+
+def publish_comparison(reference, candidate):
+    comparison, errors = compare_hosted(reference, candidate, annotate=True)
+    (OUTPUT / "comparison.json").write_text(json.dumps(comparison, indent=2))
+    if os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+            print("| Metric | Change % | Reference MAD µs | Candidate MAD µs |", file=summary)
+            print("|---|---:|---:|---:|", file=summary)
+            for name, m in comparison.items():
+                print(f"| {name} | {m['deltaPercent']} | {m['referenceMadUs']} | {m['candidateMadUs']} |", file=summary)
     if errors:
         raise RuntimeError("Paired regression: " + str(errors))
 
@@ -91,7 +111,7 @@ def main():
     options = ["-e", "profile", "hosted"] if hosted else []
     run = subprocess.run(device + ["shell", "am", "instrument", "-w", *options, "-e", "class",
         "com.wilin.asagent.TraceDeviceTest", PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner"],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=150)
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=210)
     (OUTPUT / (prefix + "instrumentation.txt")).write_text(run.stdout)
     print(run.stdout)
     raw = subprocess.check_output(device + ["exec-out", "run-as", PACKAGE, "cat", "files/trace.json"], timeout=15)
@@ -114,7 +134,7 @@ def main():
         raise RuntimeError("Instrumentation failed")
     check_report(report, profile)
     if args.compare_hosted:
-        compare_hosted(json.loads((OUTPUT / "reference-trace.json").read_text()), report)
+        publish_comparison(json.loads((OUTPUT / "reference-trace.json").read_text()), report)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,9 @@ class EmbeddingDeviceTest {
     @Test fun benchmark() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         assumeTrue(app.packageName.endsWith(".bench"))
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val frozen = app.assets.open("place_holdout.json").use { digest.digest(it.readBytes()) }
+        check(frozen.joinToString("") { "%02x".format(it) } == "ac5aba5e3033d461e68ffe27eb30ea4149b3085565a2738a5c415f8ad8054997")
         val model = File(app.cacheDir, "bge.gguf")
         assumeTrue(model.isFile)
         val engine = EmbeddingEngine(app)
@@ -24,20 +27,20 @@ class EmbeddingDeviceTest {
         val size = if (compare) 3 else 2
         val mode = if (compare) "threads" else "load"
         val csv = File(app.filesDir, "samples.csv")
-        if (power) csv.writeText("window,round,$mode,ms,plugged,discharging,temp,voltageMv,currentUa,chargeUah,energyNwh\n")
+        if (power) csv.writeText("window,round,$mode,ms,plugged,discharging,temp,voltageMv,currentUa,chargeUah,energyNwh,batches\n")
         var count = 0
         val report = try {
             if (power && InstrumentationRegistry.getArguments().getString("unplug") == "true") {
                 output.writeText("等待断电")
                 PowerMeasurement(app).awaitDischarge()
             }
-            EmbeddingBenchmark(app, engine) { samples ->
+            EmbeddingBenchmark(app, engine) { samples, batches ->
                 val i = count++
                 val value = if (compare) ThreadComparison.order(i / 3)[i % 3].toString()
                     else ((i % 2 == 1) != (i / 2 % 2 == 1)).toString()
                 csv.appendText(samples.joinToString("\n", postfix = "\n") {
                     listOf(i, i / size + 1, value, it.ms, it.plugged, it.discharging, it.temp, it.voltageMv,
-                        it.currentUa, it.chargeUah, it.energyNwh).joinToString(",")
+                        it.currentUa, it.chargeUah, it.energyNwh, batches).joinToString(",")
                 })
                 output.writeText("已记录 $count/${rounds * size} 窗口")
             }.run(power, calibrate = true, rounds = rounds, compareThreads = compare) {}

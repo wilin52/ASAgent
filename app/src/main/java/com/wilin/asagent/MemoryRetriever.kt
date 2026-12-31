@@ -31,9 +31,10 @@ internal class MemoryRetriever(private val engine: EmbeddingEngine = EmbeddingEn
         return rank(key, places, scores)
     }
 
-    internal fun rank(key: String, places: Map<String, String>, scores: Map<String, Double>, guard: Boolean = true, strict: Boolean = true): List<PlaceHit> {
+    internal fun rank(key: String, places: Map<String, String>, scores: Map<String, Double>, guard: Boolean = true, strict: Boolean = true, actions: Boolean = true): List<PlaceHit> {
         fun relevance(name: String) = maxOf(score(key, name), scores[normalize(name)] ?: 0.0)
         return places.mapNotNull { (alias, destination) ->
+            if (guard && strict && actions && PlaceEvidence.competing(key, normalize(alias), normalize(destination))) return@mapNotNull null
             if (guard && strict && PlaceEvidence.incompatible(key, normalize(alias), normalize(destination))) return@mapNotNull null
             if (guard && PlaceEvidence.conflict(key, normalize(alias), normalize(destination))) return@mapNotNull null
             PlaceHit(alias, destination, maxOf(relevance(alias), relevance(destination)))

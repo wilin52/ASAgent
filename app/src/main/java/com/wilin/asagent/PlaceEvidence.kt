@@ -109,4 +109,43 @@ internal object PlaceEvidence {
         if (best < floor || margin < (if (agreement) 0.045 else 0.09)) return scores
         return scores + (winner to (0.65 + (best - floor) * 0.25))
     }
+
+    private val alternative = Regex("培训|专营|经销|批发|用品|器材|设备|配件|维修|租赁|事务所|研究所|生产厂|展销|报名|售票|销售|装备|招聘|博物馆")
+    private val action = Regex("想|去|给|帮|带|找|做|打|办|买|卖|看|听|学|练|取|送|吃|喝|换|约|订|体验|试|玩|修|挑|逛|参加|办理|拿|搭|坐|洗|拍|剪|寄|退|租|借|还|去哪|哪里|地方")
+
+    fun competing(query: String, alias: String, destination: String): Boolean {
+        if (alias in cues) return false // Existing categories have their own conflict rules.
+        if (query == alias || query == destination || query in alias || query in destination) return false
+        val label = alias + destination
+        if (alternative.findAll(query).any { it.value !in label }) return true
+        val other = facility.find(query)?.value ?: return false
+        return query.length >= 3 && !descriptive.containsMatchIn(query) &&
+            !action.containsMatchIn(query) && !alias.endsWith(other) && !destination.endsWith(other)
+    }
+
+    // No category dictionary: a request must lead the next distinct destination
+    // and have support from two names or a unique content phrase.
+    fun actionRescue(query: String, places: Map<String, String>, raw: Map<String, Double>,
+                     scores: Map<String, Double>): Map<String, Double> {
+        if (query.length < 4 || !action.containsMatchIn(query) || otherPoi.containsMatchIn(query) ||
+            facility.containsMatchIn(query) || scores.values.any { it >= 0.65 }) return scores
+        val ranked = places.mapNotNull { (a, d) ->
+            val x = raw[a] ?: return@mapNotNull null
+            val y = raw[d] ?: return@mapNotNull null
+            Triple(a, d, maxOf(x, y))
+        }.sortedByDescending { it.third }.distinctBy { it.second }
+        if (ranked.size < 2) return scores
+        val (alias, name, best) = ranked.first()
+        if (alias in cues || incompatible(query, alias, name) || competing(query, alias, name)) return scores
+        val unique = query.windowed(2).any { term ->
+            term.none { it in generic } && (term in alias || term in name) &&
+                places.none { (a, d) -> d != name && (term in a || term in d) }
+        }
+        val dual = alias != name && minOf(raw.getValue(alias), raw.getValue(name)) >= 0.50
+        val lead = best - ranked[1].third
+        if (!(unique && best >= 0.52 && lead >= 0.055 ||
+                dual && best >= 0.59 && lead >= 0.095)) return scores
+        val winner = if (raw.getValue(alias) >= raw.getValue(name)) alias else name
+        return scores + (winner to (0.65 + lead * 0.05))
+    }
 }

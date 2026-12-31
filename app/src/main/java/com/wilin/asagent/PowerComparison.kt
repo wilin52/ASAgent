@@ -1,9 +1,9 @@
 package com.wilin.asagent
 
 internal data class PowerWindow(
-    val samples: List<BatteryPoint>, val batches: Int, val details: String
+    val samples: List<BatteryPoint>, val batches: Int, val details: String, val targetMs: Long = 10000L
 ) {
-    val reading = DischargeAnalysis.analyze(samples)
+    val reading = DischargeAnalysis.analyze(samples, targetMs)
     val durationMs = samples.last().ms - samples.first().ms
 }
 

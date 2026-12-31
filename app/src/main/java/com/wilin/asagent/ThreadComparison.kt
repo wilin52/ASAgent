@@ -48,12 +48,14 @@ internal object ThreadComparison {
                 if (base <= 0 || optimized <= 0) null else 100 * (base - optimized) / base
             }
             if (savings.size == pairs.size) {
+                append("\n逐轮节能率 " + savings.joinToString { "%.1f%%".format(it) })
+                if (savings.min() < 0 && savings.max() > 0) append(" · 方向不一致")
                 append("\n单线程相对双线程每批节能率中位数 %.1f%%，负值表示增加".format(PowerComparison.median(savings)))
             }
         }
     }
 
-    suspend fun run(app: Context, rounds: Int, record: (List<BatteryPoint>) -> Unit,
+    suspend fun run(app: Context, rounds: Int, record: (List<BatteryPoint>, Int) -> Unit,
                     progress: (String) -> Unit, infer: suspend (Int) -> Unit): String {
         require(rounds == 3)
         val meter = PowerMeasurement(app)
@@ -62,8 +64,8 @@ internal object ThreadComparison {
             order(i).associateWith { threads ->
                 val label = "第${i + 1}轮 " + if (threads == 0) "空闲" else "$threads 线程"
                 progress("$label · 请保持前台与断电状态")
-                delay(1000)
-                val window = if (threads == 0) meter.window(record) else meter.window(record) {
+                delay(2000)
+                val window = if (threads == 0) meter.window(record, 20000L) else meter.window(record, 20000L) {
                     val policy = PowerOptimizer.policy(app)
                     check(!policy.hot && !policy.lowMemory) { "高热或内存紧张，停止测试" }
                     infer(threads)

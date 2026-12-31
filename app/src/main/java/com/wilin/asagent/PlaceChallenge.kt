@@ -45,20 +45,21 @@ internal class PlaceChallenge(context: Context, reserved: Set<String>, asset: St
         val raw = queries.associateWith { q ->
             names.associateWith { engine.cosine(vectors.getValue(q), vectors.getValue(it)) }
         }
-        fun report(label: String, limit: Double, enrich: Boolean, rescue: Boolean = false, strict: Boolean = false): String {
+        fun report(label: String, limit: Double, enrich: Boolean, rescue: Boolean = false, strict: Boolean = false, actions: Boolean = false): String {
             val rows = raw.mapValues { (q, scores) ->
-                val fused = ThresholdCalibration.combine(q, features.getValue(q), scores, limit, enrich, if (rescue) places else emptyMap(), strict)
-                retriever.rank(q, places, fused, guard = enrich, strict = strict).map { it.alias }
+                val fused = ThresholdCalibration.combine(q, features.getValue(q), scores, limit, enrich, if (rescue) places else emptyMap(), strict, actions)
+                retriever.rank(q, places, fused, guard = enrich, strict = strict, actions = actions).map { it.alias }
             }
             val rank = positives.mapValues { (q, target) -> rows.getValue(q).indexOf(target) + 1 }
             val wrong = negatives.filter { rows.getValue(it).isNotEmpty() }
             fun recall(k: Int) = "%.1f%%".format(100.0 * rank.values.count { it in 1..k } / rank.size)
             val misses = rank.filterValues { it == 0 }.keys.take(4)
             return "$label · R@1 ${recall(1)} · R@3 ${recall(3)} · 误召 ${wrong.size}/${negatives.size}" +
-                if (strict) "\n漏召举例 ${misses.joinToString()}\n误召举例 ${wrong.take(4).joinToString()}" else ""
+                if (actions) "\n漏召举例 ${misses.joinToString()}\n误召举例 ${wrong.take(4).joinToString()}" else ""
         }
         return listOf("$version · ${places.size} 地点 · ${positives.size} 正例 · ${negatives.size} 负例",
             report("默认", 0.75, false), report("同阈值未增强", threshold, false),
-            report("v4 跨类别", threshold, true, true), report("v5 双重核对", threshold, true, true, true)).joinToString("\n")
+            report("v4 跨类别", threshold, true, true), report("v5 双重核对", threshold, true, true, true),
+            report("v6 动作与地点", threshold, true, true, true, true)).joinToString("\n")
     }
 }

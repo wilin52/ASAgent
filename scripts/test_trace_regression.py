@@ -1,0 +1,33 @@
+import json
+import unittest
+from trace_regression import HOSTED, check_report, compare_hosted
+
+
+def fixture(factor):
+    profile = json.loads(HOSTED.read_text())
+    metrics = {}
+    for name, value in profile["metricsUs"].items():
+        center = int(value * factor)
+        metrics[name] = dict(medianUs=center, baselineUs=value, limitUs=int(value * 1.5),
+                             samplesUs=[center, center - 3, center + 1, center * 8, center - 1])
+    return dict(scenario=profile["scenario"], status="pass", device="fake", sdk=36, metrics=metrics)
+
+
+class TraceTest(unittest.TestCase):
+    def test_outlier_and_relative_limit(self):
+        comparison, errors = compare_hosted(fixture(1), fixture(1))
+        self.assertFalse(errors)
+        self.assertEqual(1, comparison["elapsedP95"]["candidateMadUs"])
+        self.assertEqual(6, len(compare_hosted(fixture(.5), fixture(.8))[1]))
+
+    def test_invalid(self):
+        for key, value in [("samplesUs", [1, 2, 3]), ("baselineUs", 1),
+                           ("limitUs", 9999999), ("medianUs", 1)]:
+            report = fixture(1)
+            report["metrics"]["elapsedP95"][key] = value
+            with self.assertRaises(RuntimeError):
+                check_report(report, HOSTED)
+        with self.assertRaises(RuntimeError):
+            check_report(fixture(1.51), HOSTED)
+        with self.assertRaises(RuntimeError):
+            compare_hosted(fixture(1), dict(fixture(1), sdk=37))

@@ -67,21 +67,26 @@ internal class PowerMeasurement(private val app: Context) {
         }
     }
 
-    suspend fun window(record: (List<BatteryPoint>) -> Unit = {}, load: (suspend () -> Unit)? = null): PowerWindow = coroutineScope {
+    suspend fun window(record: (List<BatteryPoint>, Int) -> Unit = { _, _ -> }, targetMs: Long = 10000L, load: (suspend () -> Unit)? = null): PowerWindow = coroutineScope {
         val before = rails()
         val start = sample()
         val points = mutableListOf(start)
         val sampler = launch(Dispatchers.IO) {
+            val interval = if (targetMs == 20000L) 250L else 500L
+            var next = start.ms + interval
             while (isActive) {
-                delay(500)
-                points.add(sample())
+                delay((next - SystemClock.elapsedRealtime()).coerceAtLeast(1))
+                val point = sample()
+                points.add(point)
+                // Skip missed ticks instead of generating back-to-back samples.
+                next += ((point.ms - next).coerceAtLeast(0) / interval + 1) * interval
             }
         }
         val cpu = Process.getElapsedCpuTime()
         var batches = 0
         try {
-            if (load == null) delay(10000)
-            else while (SystemClock.elapsedRealtime() - start.ms < 10000) {
+            if (load == null) delay(targetMs)
+            else while (SystemClock.elapsedRealtime() - start.ms < targetMs) {
                 ensureActive()
                 load()
                 batches++
@@ -104,13 +109,13 @@ internal class PowerMeasurement(private val app: Context) {
             points.first().plugged > 0 -> "外接供电"
             else -> "未插电"
         }
-        record(points.toList())
+        record(points.toList(), batches)
         val valid = points.mapNotNull { it.mw }
         val net = if (valid.size >= 2) "%.1f mW".format(valid.average()) else "不可用"
         val temp = points.last().temp.takeIf { it >= 0 }?.let { "${it / 10.0}℃" } ?: "未知"
         val chargeDelta = start.chargeUah?.let { first -> points.last().chargeUah?.minus(first) }
         val counter = chargeDelta?.let { "电量计变化 $it μAh" } ?: "无电量计读数"
-        val result = DischargeAnalysis.analyze(points)
+        val result = DischargeAnalysis.analyze(points, targetMs)
         val warning = buildString {
             append(result.reason)
             result.powerMw?.let { append(" · 幅值 %.1f mW".format(it)) }
@@ -120,6 +125,6 @@ internal class PowerMeasurement(private val app: Context) {
         val description = "$elapsed ms · CPU $cpuMs ms · $batches 批 · $temp\n" +
             "$supply · 原始均值 $net（${valid.size}/${points.size}）\n" +
             "$counter · ${if (points.all { it.discharging }) "持续放电" else "非持续放电"}\n硬件电源轨 " + details.ifEmpty { "不可用" } + "\n$warning"
-        PowerWindow(points.toList(), batches, description)
+        PowerWindow(points.toList(), batches, description, targetMs)
     }
 }

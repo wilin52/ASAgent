@@ -5,7 +5,7 @@ import android.os.SystemClock
 import kotlinx.coroutines.ensureActive
 
 internal class EmbeddingBenchmark(private val app: Context, private val engine: EmbeddingEngine,
-    private val record: (List<BatteryPoint>) -> Unit = {}
+    private val record: (List<BatteryPoint>, Int) -> Unit = { _, _ -> }
 ) {
     private val places = linkedMapOf(
         "公司" to "南山科技园", "家" to "阳光花园", "学校" to "实验中学",
@@ -106,9 +106,20 @@ internal class EmbeddingBenchmark(private val app: Context, private val engine: 
             "place_audit.json")
         require((audit.places.keys + audit.places.values).none { it in prior || it in transfer.places || it in transfer.places.values })
         val auditReport = audit.compare(engine, chosen.threshold, encode)
+        val development = previous + audit
+        val reserved = training + all + names + development.flatMap {
+            it.positives.keys + it.negatives + it.places.keys + it.places.values
+        }
+        val holdout = PlaceChallenge(app, reserved.toSet(), "place_holdout.json")
+        val held = holdout.places.keys + holdout.places.values + holdout.positives.keys + holdout.negatives
+        fun canonical(value: String) = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC)
+            .lowercase().filterNot(Char::isWhitespace)
+        require(held.map(::canonical).toSet().size == 140 &&
+            held.map(::canonical).intersect(reserved.map(::canonical).toSet()).isEmpty())
+        val independent = holdout.compare(engine, chosen.threshold, encode)
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         if (calibrate) engine.saveThreshold(hash, chosen.threshold)
-        val result = listOf("$model · ${vectors.values.first().size} 维 · v5",
+        val result = listOf("$model · ${vectors.values.first().size} 维 · v6",
             "校准集 R@3 命中 ${initial.top3} → ${chosen.top3}/20 · 误召 ${initial.falseHits} → ${chosen.falseHits}/20",
             (if (calibrate) "已应用" else "建议") + "阈值 ${chosen.threshold}",
             "固定评测 · 10 个地点 · 20 正例 · 5 负例 · ${texts.size} 条编码 $ms ms",
@@ -116,7 +127,7 @@ internal class EmbeddingBenchmark(private val app: Context, private val engine: 
             report("默认混合", hybrid(ThresholdCalibration.DEFAULT)),
             report("校准混合", hybrid(chosen.threshold)),
             report("纯模型诊断 ≥0.65", pure(0.65)),
-            report("纯模型诊断 ≥0.55", pure(0.55)), challenge, generalization, verification, auditReport).joinToString("\n")
+            report("纯模型诊断 ≥0.55", pure(0.55)), challenge, generalization, verification, auditReport, independent).joinToString("\n")
         if (!power) return@evaluate result
         if (compareThreads) {
             val checkVectors = eco(texts)
