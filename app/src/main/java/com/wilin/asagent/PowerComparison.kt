@@ -12,6 +12,12 @@ internal data class PowerPair(val idle: PowerWindow, val loaded: PowerWindow) {
         if (idle.reading.energyMwh == null || loaded.reading.energyMwh == null || loaded.batches <= 0) return null
         return requireNotNull(loaded.reading.powerMw) - requireNotNull(idle.reading.powerMw)
     }
+    val crossCheckMj: Double? get() {
+        val idleMw = idle.reading.crossCheckMw ?: return null
+        val loadMw = loaded.reading.crossCheckMw ?: return null
+        if (loaded.batches <= 0) return null
+        return (loadMw - idleMw) * loaded.durationMs / (1000.0 * loaded.batches)
+    }
     val perBatchMj get() = deltaMw?.let { it * loaded.durationMs / (1000.0 * loaded.batches) }
 }
 

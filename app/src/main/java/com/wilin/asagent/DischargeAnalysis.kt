@@ -11,7 +11,8 @@ internal data class BatteryPoint(
     }?.let { it.toDouble() * voltageMv / 1e6 }
 }
 
-internal data class Discharge(val reason: String, val powerMw: Double? = null, val energyMwh: Double? = null)
+internal data class Discharge(val reason: String, val powerMw: Double? = null, val energyMwh: Double? = null,
+                       val crossCheckMw: Double? = null)
 
 internal object DischargeAnalysis {
     fun analyze(points: List<BatteryPoint>, targetMs: Long = 10000L): Discharge {
@@ -47,12 +48,12 @@ internal object DischargeAnalysis {
         val magnitude = if (usable) abs(valid.zipWithNext().sumOf { (a,b) ->
             (a.mw!! + b.mw!!) * 0.5 * (b.ms - a.ms)
         } / duration) else null
-        if (precise && magnitude == null && energy.distinct().size < 3)
+        if (precise && magnitude == null && (energy.size != points.size || energy.distinct().size < 3))
             return Discharge("长窗缺少稳定电流或独立能量计，拒绝估算")
         if (counter != null) {
             val mw = counter.energyMwh!! / hours
             if (magnitude != null && magnitude / mw !in 0.5..2.0) return Discharge("计量通道差异过大")
-            return counter.copy(powerMw = mw)
+            return counter.copy(powerMw = mw, crossCheckMw = magnitude)
         }
         if (magnitude == null) return Discharge("电流缺失、冻结或方向不稳定，计量数据不足")
         if (valid.first().mw!! > 0) {

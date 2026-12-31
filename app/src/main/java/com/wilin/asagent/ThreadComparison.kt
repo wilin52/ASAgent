@@ -52,7 +52,20 @@ internal object ThreadComparison {
             } else {
                 append("\n逐轮节能率 " + savings.joinToString { "%.1f%%".format(it) })
                 if (savings.min() < 0 && savings.max() > 0) append(" · 方向不一致")
-                append("\n单线程相对双线程每批节能率中位数 %.1f%%，负值表示增加".format(PowerComparison.median(savings)))
+                val secondary = pairs.mapNotNull { (one, two) ->
+                    val a = one.crossCheckMj ?: return@mapNotNull null
+                    val b = two.crossCheckMj ?: return@mapNotNull null
+                    if (a > 0 && b > 0) 100 * (b - a) / b else null
+                }
+                append("\n主通道 · 单线程相对双线程每批节能率中位数 %.1f%%，负值表示增加".format(PowerComparison.median(savings)))
+                if (secondary.size == pairs.size) {
+                    append("\n电流积分复核 " + secondary.joinToString { "%.1f%%".format(it) })
+                    if (savings.zip(secondary).any { (a, b) -> a * b <= 0 }) {
+                        append("\n计量通道方向不一致，不能判定稳定节能")
+                    }
+                } else if (pairs.any { it.first.loaded.targetMs == 20000L }) {
+                    append("\n双通道复核不足，不能判定稳定节能")
+                }
             }
         }
     }

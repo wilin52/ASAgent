@@ -35,4 +35,15 @@ class Phase13Test {
         assertTrue(report.contains("非正增量"))
         assertFalse(report.contains("节能率中位数"))
     }
+
+    @Test fun counterAndCurrentCanDisagreeAfterIdleSubtraction() {
+        fun window(drop: Int, current: Int, batches: Int) = PowerWindow(List(81) { i ->
+            BatteryPoint(i * 250L, 0, true, 320, 4000, current + i % 3,
+                3000000 - i / 40 * (drop / 2), null)
+        }, batches, "", 20000L)
+        val row = mapOf(0 to window(2000, 360000, 0), 1 to window(5000, 720000, 125),
+            2 to window(5000, 990000, 150))
+        val report = ThreadComparison.summarize(List(3) { row })
+        assertTrue(report.contains("计量通道方向不一致"))
+    }
 }
