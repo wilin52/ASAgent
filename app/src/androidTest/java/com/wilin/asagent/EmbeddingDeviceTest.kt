@@ -1,6 +1,11 @@
 package com.wilin.asagent
 
+import android.content.Intent
 import android.net.Uri
+import android.view.Gravity
+import android.view.WindowManager
+import android.widget.TextView
+import androidx.activity.ComponentActivity
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -28,10 +33,32 @@ class EmbeddingDeviceTest {
         val mode = if (compare) "threads" else "load"
         val csv = File(app.filesDir, "samples.csv")
         if (power) csv.writeText("window,round,$mode,ms,plugged,discharging,temp,voltageMv,currentUa,chargeUah,energyNwh,batches\n")
+        val runner = InstrumentationRegistry.getInstrumentation()
+        val screen = if (power && compare) runner.startActivitySync(
+            Intent(app, ComponentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ) else null
+        var label: TextView? = null
+        screen?.let { activity ->
+            runner.runOnMainSync {
+                activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                label = TextView(activity).apply {
+                    gravity = Gravity.CENTER
+                    textSize = 19f
+                    setBackgroundColor(0xff111827.toInt())
+                    setTextColor(0xffffffff.toInt())
+                    text = "准备功耗测试"
+                    activity.setContentView(this)
+                }
+            }
+        }
+        fun show(message: String) {
+            screen?.runOnUiThread { label?.text = message }
+        }
         var count = 0
         val report = try {
             if (power && InstrumentationRegistry.getArguments().getString("unplug") == "true") {
                 output.writeText("等待断电")
+                show("等待断电 · 请按提示拔线")
                 PowerMeasurement(app).awaitDischarge()
             }
             EmbeddingBenchmark(app, engine) { samples, batches ->
@@ -43,10 +70,14 @@ class EmbeddingDeviceTest {
                         it.currentUa, it.chargeUah, it.energyNwh, batches).joinToString(",")
                 })
                 output.writeText("已记录 $count/${rounds * size} 窗口")
-            }.run(power, calibrate = true, rounds = rounds, compareThreads = compare) {}
+            }.run(power, calibrate = true, rounds = rounds, compareThreads = compare) { progress ->
+                show("功耗采样 · 已完成 $count / ${rounds * size}\n$progress")
+            }
         } catch (e: Exception) {
             output.writeText("失败 · 已记录 $count 窗口 · ${e.javaClass.simpleName}")
             throw e
+        } finally {
+            screen?.let { activity -> runner.runOnMainSync { activity.finish() } }
         }
         if (power) check(count == size * rounds)
         output.writeText(report)

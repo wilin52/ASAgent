@@ -27,7 +27,7 @@ internal object ThreadComparison {
                 append("\n有效轮次不足，不判断节能效果")
                 for (threads in 1..2) {
                     val durations = rounds.map { it.getValue(threads) }
-                        .filter { it.batches > 0 && it.durationMs > 0 }
+                        .filter { it.batches > 0 && it.durationMs in (it.targetMs - 500)..(it.targetMs + 2000) }
                         .map { it.durationMs.toDouble() / it.batches }
                     if (durations.isNotEmpty()) {
                         append("\n$threads 线程 · 仅计时 %.1f ms/批".format(PowerComparison.median(durations)))
@@ -47,7 +47,9 @@ internal object ThreadComparison {
                 val optimized = one.perBatchMj!!
                 if (base <= 0 || optimized <= 0) null else 100 * (base - optimized) / base
             }
-            if (savings.size == pairs.size) {
+            if (savings.size < pairs.size) {
+                append("\n存在非正增量，空闲基线可能受干扰，不计算总体节能率")
+            } else {
                 append("\n逐轮节能率 " + savings.joinToString { "%.1f%%".format(it) })
                 if (savings.min() < 0 && savings.max() > 0) append(" · 方向不一致")
                 append("\n单线程相对双线程每批节能率中位数 %.1f%%，负值表示增加".format(PowerComparison.median(savings)))

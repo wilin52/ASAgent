@@ -25,4 +25,14 @@ class Phase13Test {
         assertTrue(PlaceEvidence.competing("木工设备店", "木工坊", "手工教室"))
         assertFalse(PlaceEvidence.competing("木工设备店", "木工设备店", "工业园"))
     }
+
+    @Test fun noisyIdleDoesNotProduceSavings() {
+        fun window(load: Int, batches: Int) = PowerWindow(List(81) { i ->
+            BatteryPoint(i * 250L, 0, true, 310, 4000, -load - i, null, null)
+        }, batches, "", 20000L)
+        val noisy = mapOf(0 to window(800000, 0), 1 to window(700000, 120), 2 to window(900000, 140))
+        val report = ThreadComparison.summarize(List(3) { noisy })
+        assertTrue(report.contains("非正增量"))
+        assertFalse(report.contains("节能率中位数"))
+    }
 }

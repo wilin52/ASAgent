@@ -54,6 +54,9 @@ def compare_hosted(reference, candidate, annotate=False):
         message = f"Trace {name}: reference {before} us, candidate {after} us, relative limit {limit} us"
         if annotate:
             print(("::error::" if after > limit else "::notice::") + message)
+        if annotate and (after * 2 < before or mad(row) * 4 > before or
+                         mad(candidate["metrics"][name]) * 4 > after):
+            print(f"::warning::Trace {name}: high dispersion or large speedup. Check run order and runner load before updating the baseline.")
         if after > limit:
             errors.append(name)
     return comparison, errors
